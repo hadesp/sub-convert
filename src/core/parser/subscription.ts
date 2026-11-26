@@ -69,11 +69,11 @@ export async function downloadSubscription(url: string, headers?: HeadersInit): 
     return new TextDecoder().decode(bytes);
 }
 
+// Keep the same pattern for static nodes and Mihomo's dynamic Provider groups.
+const multiplierAboveOne = String.raw`0*(?:(?:[2-9]|[1-9]\d+)(?:\.\d+)?|1\.\d*[1-9]\d*)`;
+export const highMultiplierPattern = String.raw`(?:高倍率|高倍|倍率\s*[:：=]?\s*${multiplierAboveOne}(?![\d]|\.\d)|(?<![\d.])${multiplierAboveOne}\s*(?:[xX×]|倍(?:率)?)(?![A-Za-z\d])|[xX×]\s*${multiplierAboveOne}(?![A-Za-z\d]|\.\d))`;
+const highMultiplier = new RegExp(highMultiplierPattern);
+
 export function isHighMultiplier(name: string): boolean {
-    if (/高倍率|高倍/.test(name)) return true;
-    const marked = /(?:倍率\s*[:：=]?\s*(\d+(?:\.\d+)?)|(?:^|[^\d.])(\d+(?:\.\d+)?)\s*[xX倍](?![A-Za-z\d])|(?:^|[^A-Za-z\d.])[xX]\s*(\d+(?:\.\d+)?)(?![A-Za-z\d.]))/g;
-    for (const match of name.matchAll(marked)) {
-        if (Number(match[1] ?? match[2] ?? match[3]) >= 2) return true;
-    }
-    return false;
+    return highMultiplier.test(name);
 }

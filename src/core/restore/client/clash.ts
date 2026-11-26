@@ -1,7 +1,22 @@
 import type { ClashType, VpsMap } from '../../../types';
 import type { Parser } from '../../parser';
 import { HTTPException } from 'hono/http-exception';
-import { isHighMultiplier } from '../../parser/subscription';
+import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
+
+// In subscription YAML, null optional fields mean "unset". Mihomo's inline
+// provider decoder rejects explicit nulls (for example VLESS flow: null).
+// Keep all actual values, including false/0/empty strings and array positions.
+function omitUnsetFields(value: any): void {
+    if (!value || typeof value !== 'object') return;
+    if (Array.isArray(value)) {
+        for (const item of value) omitUnsetFields(item);
+        return;
+    }
+    for (const key of Object.keys(value)) {
+        if (value[key] === null || value[key] === undefined) delete value[key];
+        else omitUnsetFields(value[key]);
+    }
+}
 
 export class ClashClient {
     constructor(private confuseConfig: ClashType, private state?: Parser) {}
@@ -29,6 +44,7 @@ export class ClashClient {
             names.add(name);
             try {
                 parser.restoreClash(proxy, name);
+                omitUnsetFields(proxy);
                 if (!proxy.type || !proxy.server || !Number.isInteger(Number(proxy.port)) || Number(proxy.port) < 1 || Number(proxy.port) > 65535) fail();
             } catch (error) {
                 if (error instanceof HTTPException) throw error;
@@ -60,6 +76,21 @@ export class ClashClient {
             };
             sourceProviders.push(name);
         }
+        const directNames: string[] = [];
+        for (const source of this.state?.directProviders ?? []) {
+            let name = source.name;
+            for (let suffix = 2; providerNames.has(name); suffix++) name = source.name + ' [' + suffix + ']';
+            providerNames.add(name);
+            providers[name] = {
+                type: 'http', url: source.url, interval: 14400,
+                ...(this.state?.providerUserAgent ? { header: { 'User-Agent': [this.state.providerUserAgent] } } : {}),
+                ...(this.state?.includePattern ? { filter: this.state.includePattern } : {}),
+                ...(this.state?.excludePattern ? { 'exclude-filter': this.state.excludePattern } : {}),
+                override: { 'additional-prefix': '[' + name + '] ' },
+                'health-check': { enable: false }
+            };
+            directNames.push(name);
+        }
         if (Object.keys(providers).length) config['proxy-providers'] = providers;
         // The same real objects are exposed under their sources for Mihomo's
         // provider panel; no extra top-level proxy or invented endpoint is added.
@@ -70,7 +101,7 @@ export class ClashClient {
             manual.proxies = sourceProviders.length
                 ? (manual.proxies ?? []).filter(name => !nodeNames.has(name))
                 : [...new Set([...(manual.proxies ?? []), ...nodeNames])];
-            manual.use = [...new Set([...(manual.use ?? []), ...sourceProviders])];
+            manual.use = [...new Set([...(manual.use ?? []), ...sourceProviders, ...directNames])];
         }
         const high = new Set(config.proxies.filter(p => isHighMultiplier(p.name)).map(p => p.name));
         for (const group of config['proxy-groups'] ?? []) {
@@ -85,6 +116,20 @@ export class ClashClient {
                 delete group['include-all-proxies'];
                 delete group['include-all-providers'];
                 delete group['empty-fallback'];
+            }
+        }
+        if (directNames.length) {
+            for (const group of config['proxy-groups'] ?? []) {
+                if (group.type !== 'url-test') continue;
+                const filter = group.name === '🔥 高倍率节点' ? highMultiplierPattern
+                    : group.name === '♻️ 自动选择' ? '^(?!.*' + highMultiplierPattern + ').*$'
+                    : this.state?.regionFilters.get(group.name);
+                if (!filter) continue;
+                group.use = [...new Set([...(group.use ?? []), ...directNames])];
+                group.filter = filter;
+                group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name));
+                // Keep the group available when its providers have no matches.
+                group['empty-fallback'] = 'COMPATIBLE';
             }
         }
         const removed = new Set<string>();

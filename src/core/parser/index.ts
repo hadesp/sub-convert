@@ -33,8 +33,13 @@ export class Parser extends Convert {
     private excludeTag: string[] = [];
     public readonly stats = { raw: 0, parsed: 0, filtered: 0, parseFailed: 0, restoreFailed: 0, final: 0, subscriptions: 0, inputProviders: 0 };
     public readonly providers: SourceProvider[] = [];
+    public readonly directProviders: { name: string; url: string }[] = [];
+    public providerUserAgent: string | null = null;
+    public regionFilters = new Map<string, string>();
     private readonly names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']);
     private readonly providerNames = new Set<string>();
+    public includePattern: string | null = null;
+    public excludePattern: string | null = null;
     private includeRegex: RegExp | null;
     private excludeRegex: RegExp | null;
     private readonly nativeYaml: boolean;
@@ -43,6 +48,7 @@ export class Parser extends Convert {
         this.vps = vps;
         this.nativeYaml = nativeYaml;
         this.includeRegex = subscriptionRegex(include);
+        this.includePattern = include;
         this.includeProtocol = protocol ? JSON.parse(protocol) : [];
         // OpenClash sends a SubConverter regex, while the Web UI sends tags.
         // Apply regex filters before marker decoration.
@@ -55,6 +61,7 @@ export class Parser extends Convert {
             }
         }
         this.excludeRegex = this.excludeTag.length || (exclude && Array.isArray(this.tryJson(exclude))) ? null : subscriptionRegex(exclude);
+        this.excludePattern = this.excludeRegex ? exclude : null;
     }
 
     private tryJson(value: string): any { try { return JSON.parse(value); } catch { return null; } }
@@ -67,6 +74,10 @@ export class Parser extends Convert {
                 const input = vps[index].trim();
                 if (/^https?:\/\//.test(input)) {
                     this.stats.subscriptions++;
+                    if (this.nativeYaml) {
+                        this.directProviders.push({ name: '订阅 ' + source, url: input });
+                        continue;
+                    }
                     await this.parseContent(await downloadSubscription(input), source, ids);
                 } else {
                     this.addNode(input, source, ids);
@@ -78,7 +89,7 @@ export class Parser extends Convert {
                 throw new HTTPException(422, { message: 'Subscription ' + source + ' failed' + reason + '; counts=' + JSON.stringify(this.stats) });
             }
         }
-        if (!this.vpsStore.size) throw new HTTPException(422, { message: 'No unfiltered supported proxies; counts=' + JSON.stringify(this.stats) });
+        if (!this.vpsStore.size && !this.directProviders.length) throw new HTTPException(422, { message: 'No unfiltered supported proxies; counts=' + JSON.stringify(this.stats) });
     }
 
     private addProvider(name: string, ids: string[], definition?: Record<string, any>): void {
