@@ -1,11 +1,13 @@
 import type { ClashType, VpsMap } from '../../../types';
 import type { Parser } from '../../parser';
 import { HTTPException } from 'hono/http-exception';
+import { AI_MANUAL_GROUP } from '../../../config';
 import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
 
 // Group-level only: download nodes remain available in manual/low-rate pools.
-const dailyNodeExcludeKeywords = '合适下载|baipiaoyes|轻量|小火箭';
-const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludeKeywords, 'i');
+const lowMultiplierPattern = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
+const dailyNodeExcludePattern = '合适下载|baipiaoyes|轻量|小火箭|' + lowMultiplierPattern;
+const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludePattern, 'i');
 
 // In subscription YAML, null optional fields mean "unset". Mihomo's inline
 // provider decoder rejects explicit nulls (for example VLESS flow: null).
@@ -109,9 +111,10 @@ export class ClashClient {
         }
         const high = new Set(config.proxies.filter(p => isHighMultiplier(p.name)).map(p => p.name));
         for (const group of config['proxy-groups'] ?? []) {
+            const isAiManual = group.type === 'select' && group.name === AI_MANUAL_GROUP;
             if (group.name === '🔥 高倍率节点') group.proxies = config.proxies.filter(p => high.has(p.name)).map(p => p.name);
-            if (group.name === '♻️ 自动选择') group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name) && !high.has(name));
-            if ((group.name.endsWith('节点') || group.name === '🌐 其他地区') && group.type === 'url-test') {
+            if (group.name === '♻️ 自动选择') group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name));
+            if (isAiManual || ((group.name.endsWith('节点') || group.name === '🌐 其他地区') && group.type === 'url-test')) {
                 // SubConverter fills each empty chunk with DIRECT. Merge first,
                 // then remove all non-node filler; populated chunks remain intact.
                 group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name));
@@ -121,31 +124,42 @@ export class ClashClient {
                 delete group['include-all-providers'];
                 delete group['empty-fallback'];
             }
-            if (group.type === 'url-test' && group.name !== '🐢 低倍率节点') {
-                const exclude = '(?i:' + dailyNodeExcludeKeywords + ')';
-                const existingExclude = group['exclude-filter'];
-                group['exclude-filter'] = existingExclude ? existingExclude + '`' + exclude : exclude;
-                group.proxies = (group.proxies ?? []).filter(name => !dailyNodeExcludeRegex.test(name));
+            if (isAiManual || (group.type === 'url-test' && group.name !== '🐢 低倍率节点')) {
+                const excludesHigh = group.name !== '🔥 高倍率节点';
+                const filters = [group['exclude-filter'], '(?i:' + dailyNodeExcludePattern + ')'];
+                // Auto already excludes high multipliers in its provider filter.
+                if (excludesHigh && group.name !== '♻️ 自动选择') filters.push(highMultiplierPattern);
+                group['exclude-filter'] = filters.filter(Boolean).join('`');
+                group.proxies = (group.proxies ?? []).filter(name => !dailyNodeExcludeRegex.test(name) && (!excludesHigh || !high.has(name)));
+            }
+            if (isAiManual) {
+                group.proxies = ['REJECT', ...(group.proxies ?? [])];
+                group['empty-fallback'] = 'REJECT';
             }
         }
         if (directNames.length) {
             for (const group of config['proxy-groups'] ?? []) {
-                if (group.type !== 'url-test') continue;
+                const isAiManual = group.type === 'select' && group.name === AI_MANUAL_GROUP;
+                if (group.type !== 'url-test' && !isAiManual) continue;
                 const filter = group.name === '🔥 高倍率节点' ? highMultiplierPattern
                     : group.name === '♻️ 自动选择' ? '^(?!.*' + highMultiplierPattern + ').*$'
                     : this.state?.regionFilters.get(group.name);
                 if (!filter) continue;
                 group.use = [...new Set([...(group.use ?? []), ...directNames])];
                 group.filter = filter;
-                group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name));
-                // Keep the group available when its providers have no matches.
-                group['empty-fallback'] = 'COMPATIBLE';
+                if (!isAiManual) {
+                    group.proxies = (group.proxies ?? []).filter(name => nodeNames.has(name));
+                    // Keep the group available when its providers have no matches.
+                    group['empty-fallback'] = 'COMPATIBLE';
+                }
             }
         }
         const removed = new Set<string>();
         // User authorized removing empty node-only groups and their references.
         for (const group of config['proxy-groups'] ?? []) {
-            if ((group.type === 'url-test' && (group.name.endsWith('节点') || group.name === '🌐 其他地区' || group.name === '♻️ 自动选择')) && !group.proxies?.length && !group.use?.length) removed.add(group.name);
+            if ((group.type === 'url-test' && (group.name.endsWith('节点') || group.name === '🌐 其他地区' || group.name === '♻️ 自动选择')) && !group.proxies?.length && !group.use?.length) {
+                removed.add(group.name);
+            }
         }
         config['proxy-groups'] = (config['proxy-groups'] ?? []).filter(g => !removed.has(g.name));
         for (const group of config['proxy-groups']) {

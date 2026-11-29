@@ -1,7 +1,7 @@
 import { base64Encode } from 'cloudflare-tools';
 import type { ClashType, SingboxType, V2RayType, VpsMap } from '../../types';
 import { HTTPException } from 'hono/http-exception';
-import { DEFAULT_CONFIG } from '../../config';
+import { AI_MANUAL_GROUP, DEFAULT_CONFIG } from '../../config';
 import { Parser } from '../parser';
 import { downloadSubscription } from '../parser/subscription';
 import { ClashClient } from './client/clash';
@@ -72,8 +72,11 @@ export class Confuse {
             backendTemplate = versionedTemplate.toString();
             for (const line of ini.split(/\r?\n/)) {
                 if (!line.startsWith('custom_proxy_group=')) continue;
-                const [name, type, filter] = line.slice('custom_proxy_group='.length).split('`');
-                if (type === 'url-test' && filter && !filter.startsWith('[]')) this.parser.regionFilters.set(name, filter);
+                const [name, type, ...options] = line.slice('custom_proxy_group='.length).split('`');
+                const isAiManual = type === 'select' && name === AI_MANUAL_GROUP;
+                if (type !== 'url-test' && !isAiManual) continue;
+                const filter = isAiManual ? options.find(option => option && !option.startsWith('[]')) : options[0];
+                if (filter && !filter.startsWith('[]')) this.parser.regionFilters.set(name, filter);
             }
         }
 

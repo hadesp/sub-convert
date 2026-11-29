@@ -1,3 +1,5 @@
+export const AI_MANUAL_GROUP = '🎛️ AI 手动选择';
+
 export const DEFAULT_CONFIG = {
     BACKEND: 'https://url.v1.mk',
     LOCK_BACKEND: false,
