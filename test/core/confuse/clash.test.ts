@@ -1,23 +1,21 @@
 import { dump } from 'js-yaml';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClashClient } from '../../../src/core/confuse/client/clash';
+import { SubscriptionDownloadError } from '../../../src/core/parser/subscription';
 
-// mock cloudflare-tools 的 fetchWithRetry，避免真实网络请求
-const { fetchWithRetry } = vi.hoisted(() => ({ fetchWithRetry: vi.fn() }));
-vi.mock('cloudflare-tools', () => ({ fetchWithRetry }));
+// 在当前订阅下载入口模拟响应，避免真实网络请求。
+const { downloadSubscription } = vi.hoisted(() => ({ downloadSubscription: vi.fn() }));
+vi.mock(import('../../../src/core/parser/subscription'), async importOriginal => ({
+    ...await importOriginal(),
+    downloadSubscription
+}));
 
 /**
  * 把 { url: 配置对象 } 的映射转换成被 mock 的订阅响应（序列化为 YAML 文本），
  * 以此驱动 ClashClient.getConfig 的「拉取 -> 解析 -> 合并」完整链路。
  */
 function mockSubscriptions(subs: Record<string, Record<string, any>>): void {
-    fetchWithRetry.mockImplementation((url: string) =>
-        Promise.resolve({
-            data: {
-                text: () => Promise.resolve(dump(subs[url]))
-            }
-        })
-    );
+    downloadSubscription.mockImplementation(async (url: string) => dump(subs[url]));
 }
 
 describe('clashClient 合并逻辑', () => {
@@ -25,13 +23,13 @@ describe('clashClient 合并逻辑', () => {
 
     beforeEach(() => {
         client = new ClashClient();
-        fetchWithRetry.mockReset();
+        downloadSubscription.mockReset();
     });
 
     it('空订阅列表返回空对象且不发起请求', async () => {
         const result = await client.getConfig([]);
         expect(result).toEqual({});
-        expect(fetchWithRetry).not.toHaveBeenCalled();
+        expect(downloadSubscription).not.toHaveBeenCalled();
     });
 
     it('单个订阅直接原样返回（解析后）', async () => {
@@ -149,19 +147,19 @@ describe('clashClient 合并逻辑', () => {
         expect(Object.keys(result)).toEqual(['dns', 'proxies', 'proxy-groups', 'rules']);
     });
 
-    it('缺少 proxies / proxy-groups 字段时也能正常合并', async () => {
+    it('缺少 proxies 或 proxy-groups 时拒绝不完整的批次', async () => {
         mockSubscriptions({
             u1: { proxies: [{ name: 'A', server: '1.1.1.1' }] }, // 没有 proxy-groups
             u2: { 'proxy-groups': [{ name: 'G', type: 'select', proxies: ['A'] }] } // 没有 proxies
         });
 
-        const result = await client.getConfig(['u1', 'u2']);
-        expect(result.proxies.map(p => p.name)).toEqual(['A']);
-        expect(result['proxy-groups'].map(g => g.name)).toEqual(['G']);
+        for (const url of ['u1', 'u2']) {
+            await expect(client.getConfig([url])).rejects.toThrow('Clash conversion batch 1 failed; reason=INVALID_YAML_OR_SCHEMA');
+        }
     });
 
     it('请求失败时抛出带前缀的错误', async () => {
-        fetchWithRetry.mockRejectedValue(new Error('network down'));
-        await expect(client.getConfig(['u1'])).rejects.toThrow('Failed to get clash config');
+        downloadSubscription.mockRejectedValue(new SubscriptionDownloadError('UPSTREAM_NETWORK_ERROR'));
+        await expect(client.getConfig(['u1'])).rejects.toThrow('Clash conversion batch 1 failed; reason=UPSTREAM_NETWORK_ERROR');
     });
 });

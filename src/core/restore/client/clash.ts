@@ -3,6 +3,10 @@ import type { Parser } from '../../parser';
 import { HTTPException } from 'hono/http-exception';
 import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
 
+// Group-level only: download nodes remain available in manual/low-rate pools.
+const dailyNodeExcludeKeywords = '合适下载|baipiaoyes|轻量|小火箭';
+const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludeKeywords, 'i');
+
 // In subscription YAML, null optional fields mean "unset". Mihomo's inline
 // provider decoder rejects explicit nulls (for example VLESS flow: null).
 // Keep all actual values, including false/0/empty strings and array positions.
@@ -116,6 +120,12 @@ export class ClashClient {
                 delete group['include-all-proxies'];
                 delete group['include-all-providers'];
                 delete group['empty-fallback'];
+            }
+            if (group.type === 'url-test' && group.name !== '🐢 低倍率节点') {
+                const exclude = '(?i:' + dailyNodeExcludeKeywords + ')';
+                const existingExclude = group['exclude-filter'];
+                group['exclude-filter'] = existingExclude ? existingExclude + '`' + exclude : exclude;
+                group.proxies = (group.proxies ?? []).filter(name => !dailyNodeExcludeRegex.test(name));
             }
         }
         if (directNames.length) {
