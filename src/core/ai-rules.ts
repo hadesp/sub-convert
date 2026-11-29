@@ -72,11 +72,15 @@ async function localExtras(origin: string, definition: Definition): Promise<stri
         validateAiDomains([...definition.domains, ...extras], definition);
         if (!cached) await writePublicCache(key, text);
         return extras;
-    } catch { return definition.extras; }
+    } catch (error) {
+        // For override-only rules, let the caller use last-good, mirror, or bundled
+        // data instead of treating bundled extras as a successful refresh.
+        if (!definition.source) throw error;
+        return definition.extras;
+    }
 }
 
-export async function aiRuleResponse(filename: string, origin: string): Promise<Response> {
-    if (!Object.hasOwn(definitions, filename)) return new Response('Unknown public rule file', { status: 404 });
+async function readAiRule(filename: string, origin: string): Promise<{ domains: string[]; source: string }> {
     const definition = definitions[filename];
     const key = await publicCacheKey(origin, 'ai-rule-last-good', filename);
     let previous: string[] | undefined;
@@ -88,11 +92,7 @@ export async function aiRuleResponse(filename: string, origin: string): Promise<
             if (Number.isFinite(created) && created > 0 && Date.now() >= created && Date.now() - created < retainFor) previous = parse(await stored.text(), definition);
         }
     } catch { /* Cache availability never prevents a validated fallback. */ }
-    const respond = (domains: string[], source: string) => new Response(render(domains), {
-        headers: { 'Content-Type': 'application/yaml; charset=utf-8', 'Cache-Control': 'public, max-age=300',
-            'X-Rule-Source': source, 'X-Rule-Count': String(domains.length) }
-    });
-    if (previous && Date.now() - created < freshFor) return respond(previous, 'cache');
+    if (previous && Date.now() - created < freshFor) return { domains: previous, source: 'cache' };
     let values: string[];
     let source = definition.source ? 'upstream' : 'custom-overrides';
     try {
@@ -101,7 +101,7 @@ export async function aiRuleResponse(filename: string, origin: string): Promise<
         values = validateAiDomains([...downloaded, ...extras], definition);
         if (values.length < (previous ?? definition.domains).length * .7) throw new Error('EXCESSIVE_DOMAIN_LOSS');
     } catch {
-        if (previous) return respond(previous, 'last-good-cache');
+        if (previous) return { domains: previous, source: 'last-good-cache' };
         source = 'repository-fallback';
         try { values = parse(await publicText(repository + definition.mirror), definition); }
         catch { values = validateAiDomains(definition.domains, definition); source = 'bundled-fallback'; }
@@ -111,5 +111,23 @@ export async function aiRuleResponse(filename: string, origin: string): Promise<
             headers: { 'Cache-Control': 'public, max-age=' + retainFor / 1000, [createdHeader]: String(Date.now()) }
         }));
     } catch { /* Public fallback snapshots also cover evicted cache entries. */ }
-    return respond(values, source);
+    return { domains: values, source };
+}
+
+function ruleResponse(domains: string[], source: string): Response {
+    return new Response(render(domains), {
+        headers: { 'Content-Type': 'application/yaml; charset=utf-8', 'Cache-Control': 'public, max-age=300',
+            'X-Rule-Source': source, 'X-Rule-Count': String(domains.length) }
+    });
+}
+
+export async function aiRuleResponse(filename: string, origin: string): Promise<Response> {
+    if (filename === 'Gemini_Full_Domain.yaml') {
+        const primary = await readAiRule('google-gemini.yaml', origin);
+        const extra = await readAiRule('Gemini_Extra_Domain.yaml', origin);
+        return ruleResponse([...new Set([...primary.domains, ...extra.domains])].sort(), 'combined');
+    }
+    if (!Object.hasOwn(definitions, filename)) return new Response('Unknown public rule file', { status: 404 });
+    const { domains, source } = await readAiRule(filename, origin);
+    return ruleResponse(domains, source);
 }

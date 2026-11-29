@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { load } from 'js-yaml';
 import { aiRuleResponse, validateAiDomains } from '../src/core/ai-rules';
 import snapshots from '../src/core/ai-rule-fallbacks.json';
 import { createApp } from '../src/app';
@@ -12,6 +13,11 @@ let fail = false;
 let unsafe = false;
 let fetches = 0;
 const definitions = snapshots as Record<string, { source: string | null; mirror: string; minimum: number; required: string[]; domains: string[]; extras: string[] }>;
+const primary = definitions['google-gemini.yaml'];
+const extra = definitions['Gemini_Extra_Domain.yaml'];
+const updatedPrimary = [...primary.domains, 'new-upstream.example.test', 'aiplatform.googleapis.com'];
+const updatedExtra = [...extra.extras, 'new-extra.example.test'];
+let geminiUpdates = false;
 Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {
     match: async (key: string) => entries.get(key)?.clone(),
     put: async (key: string, value: Response) => { entries.set(key, value.clone()); },
@@ -23,11 +29,13 @@ globalThis.fetch = async input => {
     if (fail) throw new Error('Synthetic upstream unavailable');
     const url = String(input);
     if (url.endsWith('/overrides.json')) {
-        return new Response(JSON.stringify(Object.fromEntries(Object.values(definitions).map(def => [def.mirror, def.extras]))));
+        return new Response(JSON.stringify(Object.fromEntries(Object.values(definitions).map(def =>
+            [def.mirror, geminiUpdates && def === extra ? updatedExtra : def.extras]))));
     }
     const definition = Object.values(definitions).find(def => url.endsWith('/' + def.source + '.yaml'));
     if (!definition) throw new Error('Unexpected public source');
-    return new Response(unsafe ? 'payload:\n  - +.googleapis.com\n' : 'payload:\n' + definition.domains.map(value => '  - ' + value + '\n').join(''));
+    const domains = geminiUpdates && definition === primary ? updatedPrimary : definition.domains;
+    return new Response(unsafe ? 'payload:\n  - +.googleapis.com\n' : 'payload:\n' + domains.map(value => '  - ' + value + '\n').join(''));
 };
 try {
     const origin = 'https://worker.test';
@@ -66,7 +74,31 @@ try {
     assert.equal(route.status, 200);
     assert(route.headers.get('Content-Type')?.includes('yaml'));
     assert.throws(() => validateAiDomains(['+.googleapis.com'], { ...definitions['google-gemini.yaml'], minimum: 1, required: [] }));
-    console.log('8 live rule sources, caching, stale fallback, bundled fallback, unsafe input and routing checks passed.');
+
+    entries.clear();
+    unsafe = false;
+    geminiUpdates = true;
+    const combinedUrl = origin + '/rules/ai/Gemini_Full_Domain.yaml';
+    const combinedResponse = await app.request(combinedUrl);
+    assert.equal(combinedResponse.status, 200);
+    assert.equal(combinedResponse.headers.get('X-Rule-Source'), 'combined');
+    const combinedBody = await combinedResponse.text();
+    const combined = [...new Set([...updatedPrimary, ...updatedExtra])].sort();
+    assert.deepEqual((load(combinedBody) as { payload: string[] }).payload, combined);
+    assert.equal(Number(combinedResponse.headers.get('X-Rule-Count')), combined.length);
+    for (const [filename, domains] of [['google-gemini.yaml', updatedPrimary], ['Gemini_Extra_Domain.yaml', updatedExtra]] as const) {
+        const legacy = await app.request(origin + '/rules/ai/' + filename);
+        assert.equal(legacy.status, 200);
+        assert.equal(legacy.headers.get('X-Rule-Source'), 'cache');
+        assert.deepEqual((load(await legacy.text()) as { payload: string[] }).payload, [...new Set(domains)].sort());
+    }
+    now += 300_001;
+    fail = true;
+    assert.equal(await (await app.request(combinedUrl)).text(), combinedBody);
+    entries.clear();
+    const bundledBody = await (await app.request(combinedUrl)).text();
+    assert.deepEqual((load(bundledBody) as { payload: string[] }).payload, [...new Set([...primary.domains, ...extra.domains])].sort());
+    console.log('8 component rule sources and the combined Gemini route passed refresh, cache, fallback, unsafe input and routing checks.');
 } finally {
     globalThis.fetch = originalFetch;
     Date.now = originalNow;
