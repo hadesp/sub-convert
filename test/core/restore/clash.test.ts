@@ -61,7 +61,7 @@ async function directConfig(): Promise<ClashType> {
         ['🐢 低倍率节点', 'url-test', lowFilter],
         [AI_MANUAL_GROUP, 'select', '[]REJECT', aiManualFilter],
         ['🚀 手动选择', 'select', '.*']
-    ].map(options => 'custom_proxy_group=' + options.join('`')).join('\n');
+    ].map(options => 'custom_proxy_group=' + options.join('`')).concat('ruleset=🚀 手动选择,[]FINAL').join('\n');
     const confuse = new Confuse({} as Env);
     const requestUrl = new URL('https://worker.example.invalid/sub');
     requestUrl.searchParams.set('target', 'clash');

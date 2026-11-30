@@ -12,7 +12,7 @@ import { TuicParser } from './protocol/tuic';
 import { VlessParser } from './protocol/vless';
 import { VmessParser } from './protocol/vmess';
 import { getYamlProxies } from './yaml';
-import { downloadSubscription, subscriptionRegex, SubscriptionDownloadError, type SourceProvider } from './subscription';
+import { downloadSubscription, parseSubscriptionFilter, subscriptionRegex, SubscriptionDownloadError, type SourceProvider } from './subscription';
 
 export * from './protocol/anytls';
 export * from './protocol/hysteria2';
@@ -47,8 +47,9 @@ export class Parser extends Convert {
         super(existedVps);
         this.vps = vps;
         this.nativeYaml = nativeYaml;
-        this.includeRegex = subscriptionRegex(include);
-        this.includePattern = include;
+        const includeFilter = parseSubscriptionFilter(include);
+        this.includeRegex = includeFilter?.regex ?? null;
+        this.includePattern = includeFilter?.pattern ?? null;
         this.includeProtocol = protocol ? JSON.parse(protocol) : [];
         // OpenClash sends a SubConverter regex, while the Web UI sends tags.
         // Apply regex filters before marker decoration.
@@ -60,8 +61,9 @@ export class Parser extends Convert {
                 this.excludeTag = [];
             }
         }
-        this.excludeRegex = this.excludeTag.length || (exclude && Array.isArray(this.tryJson(exclude))) ? null : subscriptionRegex(exclude);
-        this.excludePattern = this.excludeRegex ? exclude : null;
+        const excludeFilter = exclude && Array.isArray(this.tryJson(exclude)) ? null : parseSubscriptionFilter(exclude);
+        this.excludeRegex = excludeFilter?.regex ?? null;
+        this.excludePattern = excludeFilter?.pattern ?? null;
     }
 
     private tryJson(value: string): any { try { return JSON.parse(value); } catch { return null; } }
@@ -72,8 +74,15 @@ export class Parser extends Convert {
             const ids: string[] = [];
             try {
                 const input = vps[index].trim();
-                if (/^https?:\/\//.test(input)) {
+                if (/^https?:\/\//i.test(input)) {
                     this.stats.subscriptions++;
+                    // Validate without reserializing signed paths or query strings.
+                    // WHATWG URL would silently repair backslashes, whitespace or a missing authority.
+                    if (/[\s\\]/u.test(input) || !/^https?:\/\/[^/?#]/i.test(input)) {
+                        throw new SubscriptionDownloadError('INVALID_SUBSCRIPTION_URL');
+                    }
+                    try { new URL(input); }
+                    catch { throw new SubscriptionDownloadError('INVALID_SUBSCRIPTION_URL'); }
                     if (this.nativeYaml) {
                         this.directProviders.push({ name: '订阅 ' + source, url: input });
                         continue;

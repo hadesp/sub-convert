@@ -12,18 +12,22 @@ export class SubscriptionDownloadError extends Error {
 
 // SubConverter expressions are evaluated on original names, before marker/type
 // decoration. Reject syntax we cannot preserve rather than silently filter nodes.
-export function subscriptionRegex(value: string | null): RegExp | null {
+export function parseSubscriptionFilter(value: string | null): { pattern: string; regex: RegExp } | null {
     if (!value) return null;
-    let flags = '';
-    const pattern = value.replace(/^\(\?([ims]+)\)/, (_, modes) => {
-        flags = modes;
-        return '';
-    });
+    // OpenClash may wrap an already case-insensitive filter: (?i)((?i)(a|b)).
+    // Strip only repeated leading mode markers, keeping the capture groups.
+    const pattern = value.replace(/^(\(\?[ims]+\))((?:\(*\1)+)/,
+        (_match, marker: string, wrapped: string) => marker + wrapped.replaceAll(marker, ''));
+    const inline = /^\(\?([ims]+)\)/.exec(pattern);
     try {
-        return new RegExp(pattern, flags);
+        return { pattern, regex: new RegExp(pattern.slice(inline?.[0].length ?? 0), inline?.[1]) };
     } catch {
         throw new HTTPException(400, { message: 'Unsupported include/exclude regex syntax' });
     }
+}
+
+export function subscriptionRegex(value: string | null): RegExp | null {
+    return parseSubscriptionFilter(value)?.regex ?? null;
 }
 
 export async function downloadSubscription(url: string, headers?: HeadersInit): Promise<string> {
