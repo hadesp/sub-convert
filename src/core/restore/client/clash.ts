@@ -54,7 +54,7 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     }
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
         name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
-        'expected-status': 200, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
+        'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
         filter: regionFilters[index], 'exclude-filter': aiRegionExcludePattern
     }));
     replacements.push({

@@ -134,6 +134,13 @@ describe('fixed subscription provider isolation', () => {
         for (const name of regular) expect(byName(result, name).use, name).toEqual(normal);
         expect(byName(result, 'Custom source selector')).toMatchObject({ use: normal, filter: 'ExistingCustomFilter' });
         for (const name of aiGroups) expect(byName(result, name).use, name).toEqual(ai);
+        for (const group of result['proxy-groups']) {
+            if (aiGroups.slice(0, 4).includes(group.name)) {
+                expect(group['max-failed-times'], group.name).toBe(3);
+            } else {
+                expect(group).not.toHaveProperty('max-failed-times');
+            }
+        }
         if (count > 3) expect(normal.filter(name => ai.includes(name))).toEqual([]);
         for (const provider of Object.values(result['proxy-providers']) as any[]) {
             expect(provider.type).toBe('http');
@@ -175,7 +182,7 @@ describe('fixed subscription provider isolation', () => {
             const group = byName(result, aiGroups[i]);
             expect(group).toMatchObject({
                 type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
-                'expected-status': 200, 'empty-fallback': 'COMPATIBLE'
+                'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE'
             });
             expect(group.filter).toBe(countries[i][1]);
             expect(accepts(group, countries[i][0] + ' 专线 1x')).toBe(true);
