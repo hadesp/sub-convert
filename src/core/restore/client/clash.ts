@@ -3,7 +3,7 @@ import type { Parser } from '../../parser';
 import { HTTPException } from 'hono/http-exception';
 import { AI_MANUAL_GROUP } from '../../../config';
 import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
-import { normalizePolicyNames, orderPolicyGroups } from '../group-layout';
+import { addNormalProviderGroups, normalizePolicyNames, orderPolicyGroups } from '../group-layout';
 
 // Group-level only: download nodes remain available in manual/low-rate pools.
 const lowMultiplierPattern = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
@@ -12,9 +12,9 @@ const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludePattern, 'i');
 
 const aiRegionGroups = [
     ['🇯🇵 AI日本', '🇯🇵 日本节点', '日本|东京|大阪|🇯🇵|(?i:\\bJP\\b|Japan)'],
+    ['🇹🇼 AI台湾', '🇹🇼 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)'],
     ['🇸🇬 AI新加坡', '🇸🇬 新加坡节点', '新加坡|狮城|🇸🇬|(?i:\\bSG\\b|Singapore)'],
-    ['🇺🇸 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)'],
-    ['🇹🇼 AI台湾', '🇹🇼 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)']
+    ['🇺🇸 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)']
 ] as const;
 const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
@@ -95,7 +95,7 @@ export class ClashClient {
 
     public getOriginConfig(vpsMap: VpsMap): ClashType {
         const config = this.confuseConfig;
-        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...aiRegionGroups.map(([name]) => name), aiOtherGroup, ...(config['proxy-groups'] ?? []).map(g => g.name)]);
+        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', '⚖️ 负载均衡', '🔯 故障转移', '⚖️ 低倍均衡', ...aiRegionGroups.map(([name]) => name), aiOtherGroup, ...(config['proxy-groups'] ?? []).map(g => g.name)]);
         const references = new Map<string, string>();
         const restored = new Map<string, Record<string, any>>();
         const fail = (count = 1): never => {
@@ -222,6 +222,7 @@ export class ClashClient {
         }
         normalizePolicyNames(config);
         isolateProviderPools(config, this.state);
+        addNormalProviderGroups(config);
         orderPolicyGroups(config);
         const removed = new Set<string>();
         // User authorized removing empty node-only groups and their references.

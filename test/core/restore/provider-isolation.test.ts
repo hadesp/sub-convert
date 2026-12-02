@@ -7,9 +7,9 @@ import { highMultiplierPattern } from '../../../src/core/parser/subscription';
 
 const countries = [
     ['🇯🇵 日本节点', '日本|🇯🇵|\\bJP\\b'],
+    ['🇼🇸 台湾节点', '台湾|台北|🇹🇼|🇼🇸|\\bTW\\b'],
     ['🇸🇬 新加坡节点', '新加坡|🇸🇬|\\bSG\\b'],
     ['🇺🇸 美国节点', '美国|🇺🇸|\\bUS\\b'],
-    ['🇼🇸 台湾节点', '台湾|台北|🇹🇼|🇼🇸|\\bTW\\b'],
     ['🇭🇰 香港节点', '香港|🇭🇰|\\bHK\\b']
 ];
 const low = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
@@ -21,12 +21,13 @@ const regionFilters = new Map([
     ['💎 高质量节点', 'IEPL|IPLC|IPEL|IPEE|家宽']
 ]);
 const targets = ['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM'];
-const aiGroups = ['🇯🇵 AI日本', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🇹🇼 AI台湾', '🌐 AI其他手动'];
+const aiGroups = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🌐 AI其他手动'];
 const choices = [...aiGroups, '🎯 全球直连'];
 const regular = ['🚀 手动选择', '♻️ 自动选择', ...[...regionFilters.keys()]
     .filter(name => name !== '💎 高质量节点').map(name => name.replace('🇼🇸', '🇹🇼'))];
-const normalChoices = ['🚀 手动选择', '♻️ 自动选择', '🇭🇰 香港节点', '🇺🇸 美国节点',
-    '🇯🇵 日本节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🌐 其他地区', '🐢 低倍率节点', '🔥 高倍率节点'];
+const normalChoices = ['♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🇭🇰 香港节点',
+    '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🌐 其他地区',
+    '🐢 低倍率节点', '🔥 高倍率节点', '⚖️ 低倍均衡'];
 const overseas = ['📹 YouTube', '🚀 GitHub', '💻 开发者服务', '📚 学术资源', '📨 Telegram',
     '🎧 Discord', '💬 即时通讯', '🌐 社交媒体', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus',
     '🎥 HBO', '🎥 PrimeVideo', '🎥 AppleTV+', '🎥 Emby', '🎻 Spotify', '📺 Bahamut',
@@ -36,9 +37,9 @@ const system = ['🍎 苹果服务', 'Ⓜ️ 微软服务', '💾 OneDrive', '�
     '🛑 广告过滤', '🍃 应用净化'];
 const directFirst = new Set(['💻 开发者服务', '📚 学术资源', ...system.slice(0, -3), '🤖 国内AI服务']);
 const business = ['🤖 国内AI服务', ...overseas, ...system.slice(0, -3)];
-const topOrder = ['🚀 手动选择', '♻️ 自动选择', ...targets.slice(0, 6), '🤖 国内AI服务',
+const topOrder = ['🚀 手动选择', '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', ...targets.slice(0, 6), '🤖 国内AI服务',
     ...targets.slice(6), ...aiGroups, ...overseas, ...system, 'Custom source selector',
-    'Custom second selector', ...normalChoices.slice(2)];
+    'Custom second selector', ...normalChoices.slice(3)];
 const app = createApp({ repo: null });
 
 function backendConfig(): ClashType {
@@ -251,10 +252,10 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(byName(result, '🇹🇼 台湾节点'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🌐 AI其他手动'), '🇼🇸 01')).toBe(false);
-        expect(byName(result, '🚀 手动选择').proxies).toEqual(normalChoices.slice(1));
+        expect(byName(result, '🚀 手动选择').proxies).toEqual([...normalChoices, '🎯 全球直连']);
         for (const name of business) {
-            const expected = directFirst.has(name) ? ['🎯 全球直连', ...normalChoices]
-                : [...normalChoices, ...(name === '📨 Telegram' ? [] : ['🎯 全球直连'])];
+            const expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...normalChoices]
+                : ['🚀 手动选择', ...normalChoices, '🎯 全球直连'];
             expect(byName(result, name).proxies, name).toEqual(expected);
         }
         for (const name of ['🛑 广告过滤', '🍃 应用净化']) {
@@ -265,8 +266,46 @@ describe('fixed subscription provider isolation', () => {
 
     it('reuses the Taiwan filter when the input template already uses the Taiwan flag', async () => {
         const result = await convert(7, true);
-        expect(byName(result, '🇹🇼 AI台湾').filter).toBe(countries[3][1]);
+        expect(byName(result, '🇹🇼 AI台湾').filter).toBe(countries[1][1]);
         expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
         expect(result['proxy-groups'].map(group => group.name)).toEqual(topOrder);
+    });
+
+    it.each([7, 2])('adds regular balancing and fallback groups for %i subscriptions', async count => {
+        const result = await convert(count);
+        const providers = Object.keys(result['proxy-providers']);
+        const normal = count > 3 ? providers.slice(3) : providers;
+        const auto = byName(result, '♻️ 自动选择');
+        const lowGroup = byName(result, '🐢 低倍率节点');
+        const cases = [
+            ['⚖️ 负载均衡', auto, 'load-balance', 'sticky-sessions'],
+            ['🔯 故障转移', auto, 'fallback', undefined],
+            ['⚖️ 低倍均衡', lowGroup, 'load-balance', 'consistent-hashing']
+        ] as const;
+        for (const [name, source, type, strategy] of cases) {
+            const group = byName(result, name);
+            expect(group).toMatchObject({
+                type, use: normal, interval: 300, url: 'https://www.gstatic.com/generate_204',
+                'empty-fallback': 'COMPATIBLE'
+            });
+            expect(group.strategy).toBe(strategy);
+            expect(group.filter).toBe(source.filter);
+            expect(group['exclude-filter']).toBe(source['exclude-filter']);
+            expect(group.proxies).toBeUndefined();
+            expect(group['include-all']).toBeUndefined();
+            expect(group['include-all-providers']).toBeUndefined();
+            if (count > 3) expect(group.use.some((name: string) => providers.slice(0, 3).includes(name))).toBe(false);
+        }
+        for (const label of ['0.1倍', 'x0.2', '0.01x', '低倍率']) {
+            expect(accepts(byName(result, '⚖️ 负载均衡'), '美国 ' + label)).toBe(false);
+            expect(accepts(byName(result, '🔯 故障转移'), '美国 ' + label)).toBe(false);
+            expect(accepts(byName(result, '⚖️ 低倍均衡'), '美国 ' + label)).toBe(true);
+        }
+        expect(accepts(byName(result, '⚖️ 低倍均衡'), '美国 1x')).toBe(false);
+        expect(accepts(byName(result, '⚖️ 负载均衡'), '美国 1x')).toBe(true);
+        expect(accepts(byName(result, '⚖️ 负载均衡'), '美国 x2')).toBe(false);
+        expect(accepts(byName(result, '🔯 故障转移'), '美国 合适下载')).toBe(false);
+        expect(auto.interval).toBe(600);
+        expect(lowGroup.interval).toBe(600);
     });
 });
