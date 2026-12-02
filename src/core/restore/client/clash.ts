@@ -246,6 +246,9 @@ export class ClashClient {
             if (!(group.proxies?.length || group.use?.length)) throw new HTTPException(422, { message: 'Empty business policy group' });
             if (group.proxies?.some(name => !valid.has(name)) || group.use?.some((name: string) => !Object.hasOwn(providers, name))) throw new HTTPException(502, { message: 'Invalid group reference after restoration' });
         }
+        for (const provider of Object.values(config['rule-providers'] ?? {}) as Array<Record<string, any>>) {
+            if (provider.type === 'http') provider.proxy ??= '♻️ 自动选择';
+        }
         if (this.state) {
             this.state.stats.final = config.proxies.length;
             if (this.state.stats.parsed - this.state.stats.filtered !== this.state.stats.final) fail();
