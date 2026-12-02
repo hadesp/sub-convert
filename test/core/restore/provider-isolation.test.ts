@@ -178,7 +178,7 @@ describe('fixed subscription provider isolation', () => {
             });
             expect(group.filter).toBe(countries[i][1]);
             expect(accepts(group, countries[i][0] + ' 专线 1x')).toBe(true);
-            for (const bad of ['香港 HK', 'HK01', 'HKG01', 'MO-03', 'RU2', '澳门 MO', '俄罗斯 RU', '低倍率', '0.1倍', '0.01x', '合适下载', '白嫖', '免费', '测试', '实验']) {
+            for (const bad of ['香港 HK', 'HK01', 'HKG01', 'MO-03', 'RU2', '澳门 MO', '俄罗斯 RU']) {
                 expect(accepts(group, countries[i][0] + ' ' + bad), bad).toBe(false);
             }
         }
@@ -208,10 +208,34 @@ describe('fixed subscription provider isolation', () => {
         }
         const us = byName(result, '🇺🇸 AI美国');
         expect(accepts(us, '美国-US-1-流量倍率:1')).toBe(true);
-        expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(false);
+        expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(true);
         const other = byName(result, '🌐 AI其他手动');
         expect(other['exclude-filter']).toBe(countries.slice(0, 4).map(([, filter]) => filter).join('`'));
         expect(other.filter).toBeUndefined();
+    });
+
+    it.each([7, 2])('allows low-rate AI nodes while keeping daily exclusions for %i sources', async count => {
+        const result = await convert(count);
+        const lowRates = ['低倍率', '0.1倍', '0.01x', 'x0.2', '0.5倍率', '合适下载',
+            '白嫖', '免费', '测试', '实验', 'baipiaoyes', '轻量', '小火箭'];
+        for (let i = 0; i < 4; i++) {
+            const group = byName(result, aiGroups[i]);
+            for (const label of lowRates) {
+                expect(accepts(group, countries[i][0] + ' ' + label), group.name + ' ' + label).toBe(true);
+                expect(group['exclude-filter'], label).not.toContain(label);
+            }
+            expect(accepts(group, countries[i][0] + ' HK01 0.1倍')).toBe(false);
+        }
+        expect(accepts(byName(result, '🇺🇸 AI美国'), '美国-US-1-流量倍率:0.1')).toBe(true);
+        const auto = byName(result, '♻️ 自动选择');
+        const lowGroup = byName(result, '🐢 低倍率节点');
+        for (const label of ['低倍率', '0.1倍', '0.01x', 'x0.2', '0.5倍率']) {
+            expect(accepts(auto, '美国 ' + label), label).toBe(false);
+            expect(accepts(lowGroup, '美国 ' + label), label).toBe(true);
+        }
+        expect(accepts(auto, '美国 合适下载')).toBe(false);
+        expect(accepts(auto, '美国 x2')).toBe(false);
+        expect(accepts(byName(result, '🌐 AI其他手动'), '香港 下载 0.1倍')).toBe(true);
     });
 
     it.each([7, 2])('normalizes names, options and all six panel sections for %i sources', async count => {

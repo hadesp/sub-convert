@@ -18,7 +18,7 @@ const aiRegionGroups = [
 ] as const;
 const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
-const aiNodeExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9])|下载|白嫖|免费|免費|测试|測試|实验|實驗|free|test|experiment|' + dailyNodeExcludePattern + ')';
+const aiRegionExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9]))';
 
 function isolateProviderPools(config: ClashType, state?: Parser): void {
     const providers = Object.keys(config['proxy-providers'] ?? {});
@@ -55,7 +55,7 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
         name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
         'expected-status': 200, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
-        filter: regionFilters[index], 'exclude-filter': aiNodeExcludePattern
+        filter: regionFilters[index], 'exclude-filter': aiRegionExcludePattern
     }));
     replacements.push({
         name: aiOtherGroup, type: 'select', use: [...aiProviders], 'empty-fallback': 'COMPATIBLE',
