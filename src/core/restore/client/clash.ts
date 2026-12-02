@@ -9,6 +9,70 @@ const lowMultiplierPattern = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX�
 const dailyNodeExcludePattern = '合适下载|baipiaoyes|轻量|小火箭|' + lowMultiplierPattern;
 const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludePattern, 'i');
 
+const aiRegionGroups = [
+    ['🤖 AI日本', '🇯🇵 日本节点', '日本|东京|大阪|🇯🇵|(?i:\\bJP\\b|Japan)'],
+    ['🤖 AI新加坡', '🇸🇬 新加坡节点', '新加坡|狮城|🇸🇬|(?i:\\bSG\\b|Singapore)'],
+    ['🤖 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)'],
+    ['🤖 AI台湾', '🇼🇸 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)']
+] as const;
+const aiOtherGroup = '🤖 AI其他手动';
+const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
+const informationNodePattern = '(?i:公告|通知|流量|剩余|重置|到期|过期|有效期|官网|网址|套餐|客服|电报|Telegram|客户端)';
+const aiNodeExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9])|下载|白嫖|免费|免費|测试|測試|实验|實驗|free|test|experiment|' + dailyNodeExcludePattern + ')';
+
+function isolateProviderPools(config: ClashType, state?: Parser): void {
+    const providers = Object.keys(config['proxy-providers'] ?? {});
+    if (!providers.length) return;
+    const aiProviders = providers.slice(0, Math.min(providers.length, 3));
+    const normalProviders = providers.length > 3 ? providers.slice(3) : providers;
+    const groups = config['proxy-groups'];
+    const regionFilters = aiRegionGroups.map(([, original, fallback]) =>
+        state?.regionFilters.get(original) || groups.find(group => group.name === original)?.filter || fallback);
+    const aiNames = [...aiRegionGroups.map(([name]) => name), aiOtherGroup];
+    const aiNameSet = new Set<string>(aiNames);
+
+    // Inline sources expose the same restored objects as the top-level list.
+    // Limit explicit node references as well as use so mixed inputs stay isolated.
+    const normalNodes = new Set<string>();
+    for (const name of normalProviders) {
+        for (const node of config['proxy-providers'][name].payload ?? []) {
+            if (typeof node?.name === 'string') normalNodes.add(node.name);
+        }
+    }
+    const nodeNames = new Set(config.proxies.map(proxy => proxy.name));
+    for (const group of groups) {
+        if (aiNameSet.has(group.name) || aiBusinessGroups.has(group.name)) continue;
+        if (group.use?.length) {
+            group.use = [...normalProviders];
+            delete group['include-all'];
+            delete group['include-all-proxies'];
+            delete group['include-all-providers'];
+            if (group.proxies) group.proxies = group.proxies.filter(name => !nodeNames.has(name) || normalNodes.has(name));
+        }
+    }
+    const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
+        name, type: 'fallback', interval: 300, url: 'https://chatgpt.com/favicon.ico',
+        'expected-status': 200, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
+        filter: regionFilters[index], 'exclude-filter': [informationNodePattern, aiNodeExcludePattern].join('`')
+    }));
+    replacements.push({
+        name: aiOtherGroup, type: 'select', use: [...aiProviders], 'empty-fallback': 'COMPATIBLE',
+        filter: '.*', 'exclude-filter': [informationNodePattern, ...regionFilters].join('`')
+    });
+    config['proxy-groups'] = groups.filter(group => !aiNameSet.has(group.name));
+    config['proxy-groups'].push(...replacements);
+    for (const group of config['proxy-groups']) {
+        if (!aiBusinessGroups.has(group.name)) continue;
+        group.proxies = [...aiNames, '🎯 全球直连'];
+        delete group.use;
+        delete group['include-all'];
+        delete group['include-all-proxies'];
+        delete group['include-all-providers'];
+        delete group.filter;
+        delete group['exclude-filter'];
+    }
+}
+
 // In subscription YAML, null optional fields mean "unset". Mihomo's inline
 // provider decoder rejects explicit nulls (for example VLESS flow: null).
 // Keep all actual values, including false/0/empty strings and array positions.
@@ -29,7 +93,7 @@ export class ClashClient {
 
     public getOriginConfig(vpsMap: VpsMap): ClashType {
         const config = this.confuseConfig;
-        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...(config['proxy-groups'] ?? []).map(g => g.name)]);
+        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', ...aiRegionGroups.map(([name]) => name), aiOtherGroup, ...(config['proxy-groups'] ?? []).map(g => g.name)]);
         const references = new Map<string, string>();
         const restored = new Map<string, Record<string, any>>();
         const fail = (count = 1): never => {
@@ -154,6 +218,7 @@ export class ClashClient {
                 }
             }
         }
+        isolateProviderPools(config, this.state);
         const removed = new Set<string>();
         // User authorized removing empty node-only groups and their references.
         for (const group of config['proxy-groups'] ?? []) {

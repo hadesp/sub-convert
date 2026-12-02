@@ -41,6 +41,7 @@ const lowNames = [...nodeNames.filter(name => name.endsWith('0.1x')), ...lowMult
 
 function groups(members: string[]): ClashType['proxy-groups'] {
     return [
+        { name: '🎯 全球直连', type: 'select', proxies: ['DIRECT'] },
         { name: '🚀 手动选择', type: 'select', proxies: [...members] },
         { name: '♻️ 自动选择', type: 'url-test', proxies: [...members], interval: 600 },
         { name: '🇺🇸 美国节点', type: 'url-test', proxies: members.filter(name => name.includes('美国')), interval: 600 },
@@ -55,6 +56,7 @@ function groups(members: string[]): ClashType['proxy-groups'] {
 
 async function directConfig(): Promise<ClashType> {
     const template = [
+        ['🎯 全球直连', 'select', '[]DIRECT'],
         ['🇺🇸 美国节点', 'url-test', '美国|US'],
         ['🇯🇵 日本节点', 'url-test', '日本|JP'],
         ['🌐 其他地区', 'url-test', '荷兰'],
