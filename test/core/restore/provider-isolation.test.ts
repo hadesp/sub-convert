@@ -9,7 +9,7 @@ const countries = [
     ['🇯🇵 日本节点', '日本|🇯🇵|\\bJP\\b'],
     ['🇸🇬 新加坡节点', '新加坡|🇸🇬|\\bSG\\b'],
     ['🇺🇸 美国节点', '美国|🇺🇸|\\bUS\\b'],
-    ['🇼🇸 台湾节点', '台湾|台北|🇹🇼|\\bTW\\b'],
+    ['🇼🇸 台湾节点', '台湾|台北|🇹🇼|🇼🇸|\\bTW\\b'],
     ['🇭🇰 香港节点', '香港|🇭🇰|\\bHK\\b']
 ];
 const low = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
@@ -21,9 +21,24 @@ const regionFilters = new Map([
     ['💎 高质量节点', 'IEPL|IPLC|IPEL|IPEE|家宽']
 ]);
 const targets = ['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM'];
-const aiGroups = ['🤖 AI日本', '🤖 AI新加坡', '🤖 AI美国', '🤖 AI台湾', '🤖 AI其他手动'];
+const aiGroups = ['🇯🇵 AI日本', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🇹🇼 AI台湾', '🌐 AI其他手动'];
 const choices = [...aiGroups, '🎯 全球直连'];
-const regular = ['🚀 手动选择', '♻️ 自动选择', ...regionFilters.keys()];
+const regular = ['🚀 手动选择', '♻️ 自动选择', ...[...regionFilters.keys()]
+    .filter(name => name !== '💎 高质量节点').map(name => name.replace('🇼🇸', '🇹🇼'))];
+const normalChoices = ['🚀 手动选择', '♻️ 自动选择', '🇭🇰 香港节点', '🇺🇸 美国节点',
+    '🇯🇵 日本节点', '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🌐 其他地区', '🐢 低倍率节点', '🔥 高倍率节点'];
+const overseas = ['📹 YouTube', '🚀 GitHub', '💻 开发者服务', '📚 学术资源', '📨 Telegram',
+    '🎧 Discord', '💬 即时通讯', '🌐 社交媒体', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus',
+    '🎥 HBO', '🎥 PrimeVideo', '🎥 AppleTV+', '🎥 Emby', '🎻 Spotify', '📺 Bahamut',
+    '🌎 国外媒体', '📰 新闻资讯', '🛒 国外电商', '🪙 加密货币', '📞 Talkatone', '⏬ PT站点'];
+const system = ['🍎 苹果服务', 'Ⓜ️ 微软服务', '💾 OneDrive', '📹 Zoom', '💳 PayPal',
+    '🎮 Steam', '🎮 游戏平台', '🚀 测速工具', '🌍 国外域名', '🐟 漏网之鱼', '🎯 全球直连',
+    '🛑 广告过滤', '🍃 应用净化'];
+const directFirst = new Set(['💻 开发者服务', '📚 学术资源', ...system.slice(0, -3), '🤖 国内AI服务']);
+const business = ['🤖 国内AI服务', ...overseas, ...system.slice(0, -3)];
+const topOrder = ['🚀 手动选择', '♻️ 自动选择', ...targets.slice(0, 6), '🤖 国内AI服务',
+    ...targets.slice(6), ...aiGroups, ...overseas, ...system, 'Custom source selector',
+    'Custom second selector', ...normalChoices.slice(2)];
 const app = createApp({ repo: null });
 
 function backendConfig(): ClashType {
@@ -38,13 +53,21 @@ function backendConfig(): ClashType {
                 ...(name === '🇺🇸 美国节点' ? { 'exclude-filter': 'ExistingUsExclude' } : {})
             })),
             { name: 'Custom source selector', type: 'select', proxies: ['🎯 全球直连'], use: ['订阅 1'], filter: 'ExistingCustomFilter' },
+            { name: 'Custom second selector', type: 'select', proxies: ['Custom source selector'] },
+            ...business.map(name => ({ name, type: 'select', proxies: [
+                '🇼🇸 台湾节点', '💎 高质量节点', '🇯🇵 日本节点',
+                ...(name === '📨 Telegram' ? [] : ['🎯 全球直连'])
+            ] })),
+            { name: '🛑 广告过滤', type: 'select', proxies: ['REJECT', 'DIRECT'] },
+            { name: '🍃 应用净化', type: 'select', proxies: ['REJECT', 'DIRECT'] },
             ...targets.map(name => ({
                 name, type: 'select', proxies: ['♻️ 自动选择', '🎯 全球直连'], use: ['订阅 1'],
                 'include-all': true, 'include-all-proxies': true, 'include-all-providers': true,
                 filter: 'LegacyAiFilter', 'exclude-filter': 'LegacyAiExclude'
             }))
         ],
-        rules: ['GEOSITE,private,🎯 全球直连', 'MATCH,🚀 手动选择']
+        rules: ['GEOSITE,private,🎯 全球直连', 'DOMAIN,fixture.example,🇼🇸 台湾节点',
+            'IP-CIDR,192.0.2.0/24,🇼🇸 台湾节点,no-resolve', 'MATCH,🚀 手动选择']
     };
 }
 
@@ -56,17 +79,22 @@ const ini = [
     'custom_proxy_group=♻️ 自动选择`url-test`.*`https://www.gstatic.com/generate_204`600,,50',
     ...[...regionFilters].map(([name, filter]) => 'custom_proxy_group=' + name + '`url-test`' + filter + '`https://www.gstatic.com/generate_204`600,,50'),
     'custom_proxy_group=Custom source selector`select`[]🎯 全球直连',
+    'custom_proxy_group=Custom second selector`select`[]Custom source selector',
+    ...business.map(name => 'custom_proxy_group=' + name + '`select`[]♻️ 自动选择'),
     ...targets.map(name => 'custom_proxy_group=' + name + '`select`[]♻️ 自动选择`[]🎯 全球直连')
 ].join('\n');
 
-async function convert(count: number): Promise<ClashType> {
+async function convert(count: number, modernTaiwanName = false): Promise<ClashType> {
     const sources = Array.from({ length: count }, (_, i) => 'https://source' + (i + 1) + '.example/sub?token=fictional-' + (i + 1));
     vi.stubGlobal('fetch', vi.fn(async input => {
         const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.href === DEFAULT_CONFIG.REMOTE_CONFIG) return new Response(ini);
+        if (url.href === DEFAULT_CONFIG.REMOTE_CONFIG) return new Response(
+            modernTaiwanName ? ini.replaceAll('🇼🇸 台湾节点', '🇹🇼 台湾节点') : ini);
         expect(url.origin).toBe(DEFAULT_CONFIG.BACKEND);
         expect(url.href).not.toMatch(/source\d+\.example|fictional-/);
-        return Response.json(backendConfig());
+        const config = backendConfig();
+        return Response.json(modernTaiwanName
+            ? JSON.parse(JSON.stringify(config).replaceAll('🇼🇸 台湾节点', '🇹🇼 台湾节点')) : config);
     }));
     const request = new URL('https://worker.example/sub');
     request.searchParams.set('target', 'clash');
@@ -145,7 +173,7 @@ describe('fixed subscription provider isolation', () => {
         for (let i = 0; i < 4; i++) {
             const group = byName(result, aiGroups[i]);
             expect(group).toMatchObject({
-                type: 'fallback', interval: 300, url: 'https://chatgpt.com/favicon.ico',
+                type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
                 'expected-status': 200, 'empty-fallback': 'COMPATIBLE'
             });
             expect(group.filter).toBe(countries[i][1]);
@@ -154,14 +182,47 @@ describe('fixed subscription provider isolation', () => {
                 expect(accepts(group, countries[i][0] + ' ' + bad), bad).toBe(false);
             }
         }
-        const remainder = byName(result, '🤖 AI其他手动');
+        const remainder = byName(result, '🌐 AI其他手动');
         expect(remainder).toMatchObject({ type: 'select', 'empty-fallback': 'COMPATIBLE' });
+        expect(remainder.filter).toBeUndefined();
         for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', '香港 免费 0.1倍', '澳门 MO', '德国 低倍率', '俄罗斯 RU']) {
             expect(accepts(remainder, name), name).toBe(true);
         }
         for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW', '官网 公告', '剩余流量', '到期时间']) {
             expect(accepts(remainder, name), name).toBe(false);
         }
-        expect(result['proxy-groups'].filter(group => group.name.startsWith('🤖 AI'))).toHaveLength(5);
+        expect(result['proxy-groups'].filter(group => aiGroups.includes(group.name))).toHaveLength(5);
+    });
+
+    it.each([7, 2])('normalizes names, options and all six panel sections for %i sources', async count => {
+        const result = await convert(count);
+        const names = result['proxy-groups'].map(group => group.name);
+        expect(names).toEqual(topOrder);
+        expect(new Set(names).size).toBe(names.length);
+        expect(JSON.stringify(result)).not.toContain('💎 高质量节点');
+        expect(JSON.stringify(result)).not.toContain('🇼🇸 台湾节点');
+        expect(result.rules).toContain('DOMAIN,fixture.example,🇹🇼 台湾节点');
+        expect(result.rules).toContain('IP-CIDR,192.0.2.0/24,🇹🇼 台湾节点,no-resolve');
+        expect(byName(result, '🇹🇼 台湾节点').filter).toContain('🇼🇸');
+        expect(accepts(byName(result, '🇹🇼 台湾节点'), '🇼🇸 01')).toBe(true);
+        expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
+        expect(accepts(byName(result, '🌐 AI其他手动'), '🇼🇸 01')).toBe(false);
+        expect(byName(result, '🚀 手动选择').proxies).toEqual(normalChoices.slice(1));
+        for (const name of business) {
+            const expected = directFirst.has(name) ? ['🎯 全球直连', ...normalChoices]
+                : [...normalChoices, ...(name === '📨 Telegram' ? [] : ['🎯 全球直连'])];
+            expect(byName(result, name).proxies, name).toEqual(expected);
+        }
+        for (const name of ['🛑 广告过滤', '🍃 应用净化']) {
+            expect(byName(result, name).proxies).toEqual(['REJECT', 'DIRECT']);
+        }
+        expect(byName(result, 'Custom second selector').proxies).toEqual(['Custom source selector']);
+    });
+
+    it('reuses the Taiwan filter when the input template already uses the Taiwan flag', async () => {
+        const result = await convert(7, true);
+        expect(byName(result, '🇹🇼 AI台湾').filter).toBe(countries[3][1]);
+        expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
+        expect(result['proxy-groups'].map(group => group.name)).toEqual(topOrder);
     });
 });

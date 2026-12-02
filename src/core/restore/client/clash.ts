@@ -3,6 +3,7 @@ import type { Parser } from '../../parser';
 import { HTTPException } from 'hono/http-exception';
 import { AI_MANUAL_GROUP } from '../../../config';
 import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
+import { normalizePolicyNames, orderPolicyGroups } from '../group-layout';
 
 // Group-level only: download nodes remain available in manual/low-rate pools.
 const lowMultiplierPattern = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
@@ -10,12 +11,12 @@ const dailyNodeExcludePattern = '合适下载|baipiaoyes|轻量|小火箭|' + lo
 const dailyNodeExcludeRegex = new RegExp(dailyNodeExcludePattern, 'i');
 
 const aiRegionGroups = [
-    ['🤖 AI日本', '🇯🇵 日本节点', '日本|东京|大阪|🇯🇵|(?i:\\bJP\\b|Japan)'],
-    ['🤖 AI新加坡', '🇸🇬 新加坡节点', '新加坡|狮城|🇸🇬|(?i:\\bSG\\b|Singapore)'],
-    ['🤖 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)'],
-    ['🤖 AI台湾', '🇼🇸 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)']
+    ['🇯🇵 AI日本', '🇯🇵 日本节点', '日本|东京|大阪|🇯🇵|(?i:\\bJP\\b|Japan)'],
+    ['🇸🇬 AI新加坡', '🇸🇬 新加坡节点', '新加坡|狮城|🇸🇬|(?i:\\bSG\\b|Singapore)'],
+    ['🇺🇸 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)'],
+    ['🇹🇼 AI台湾', '🇹🇼 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)']
 ] as const;
-const aiOtherGroup = '🤖 AI其他手动';
+const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
 const informationNodePattern = '(?i:公告|通知|流量|剩余|重置|到期|过期|有效期|官网|网址|套餐|客服|电报|Telegram|客户端)';
 const aiNodeExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9])|下载|白嫖|免费|免費|测试|測試|实验|實驗|free|test|experiment|' + dailyNodeExcludePattern + ')';
@@ -27,7 +28,9 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     const normalProviders = providers.length > 3 ? providers.slice(3) : providers;
     const groups = config['proxy-groups'];
     const regionFilters = aiRegionGroups.map(([, original, fallback]) =>
-        state?.regionFilters.get(original) || groups.find(group => group.name === original)?.filter || fallback);
+        state?.regionFilters.get(original)
+        || (original === '🇹🇼 台湾节点' ? state?.regionFilters.get('🇼🇸 台湾节点') : undefined)
+        || groups.find(group => group.name === original)?.filter || fallback);
     const aiNames = [...aiRegionGroups.map(([name]) => name), aiOtherGroup];
     const aiNameSet = new Set<string>(aiNames);
 
@@ -51,13 +54,13 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
         }
     }
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
-        name, type: 'fallback', interval: 300, url: 'https://chatgpt.com/favicon.ico',
+        name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
         'expected-status': 200, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
         filter: regionFilters[index], 'exclude-filter': [informationNodePattern, aiNodeExcludePattern].join('`')
     }));
     replacements.push({
         name: aiOtherGroup, type: 'select', use: [...aiProviders], 'empty-fallback': 'COMPATIBLE',
-        filter: '.*', 'exclude-filter': [informationNodePattern, ...regionFilters].join('`')
+        'exclude-filter': [informationNodePattern, ...regionFilters].join('`')
     });
     config['proxy-groups'] = groups.filter(group => !aiNameSet.has(group.name));
     config['proxy-groups'].push(...replacements);
@@ -218,7 +221,9 @@ export class ClashClient {
                 }
             }
         }
+        normalizePolicyNames(config);
         isolateProviderPools(config, this.state);
+        orderPolicyGroups(config);
         const removed = new Set<string>();
         // User authorized removing empty node-only groups and their references.
         for (const group of config['proxy-groups'] ?? []) {
