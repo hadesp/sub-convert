@@ -18,7 +18,6 @@ const aiRegionGroups = [
 ] as const;
 const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
-const informationNodePattern = '(?i:公告|通知|流量|剩余|重置|到期|过期|有效期|官网|网址|套餐|客服|电报|Telegram|客户端)';
 const aiNodeExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9])|下载|白嫖|免费|免費|测试|測試|实验|實驗|free|test|experiment|' + dailyNodeExcludePattern + ')';
 
 function isolateProviderPools(config: ClashType, state?: Parser): void {
@@ -56,11 +55,11 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
         name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
         'expected-status': 200, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
-        filter: regionFilters[index], 'exclude-filter': [informationNodePattern, aiNodeExcludePattern].join('`')
+        filter: regionFilters[index], 'exclude-filter': aiNodeExcludePattern
     }));
     replacements.push({
         name: aiOtherGroup, type: 'select', use: [...aiProviders], 'empty-fallback': 'COMPATIBLE',
-        'exclude-filter': [informationNodePattern, ...regionFilters].join('`')
+        'exclude-filter': regionFilters.join('`')
     });
     config['proxy-groups'] = groups.filter(group => !aiNameSet.has(group.name));
     config['proxy-groups'].push(...replacements);

@@ -185,13 +185,33 @@ describe('fixed subscription provider isolation', () => {
         const remainder = byName(result, '🌐 AI其他手动');
         expect(remainder).toMatchObject({ type: 'select', 'empty-fallback': 'COMPATIBLE' });
         expect(remainder.filter).toBeUndefined();
-        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', '香港 免费 0.1倍', '澳门 MO', '德国 低倍率', '俄罗斯 RU']) {
+        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', '香港 免费 0.1倍', '澳门 MO', '德国 低倍率', '俄罗斯 RU', '官网 公告', '剩余流量', '到期时间']) {
             expect(accepts(remainder, name), name).toBe(true);
         }
-        for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW', '官网 公告', '剩余流量', '到期时间']) {
+        for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW']) {
             expect(accepts(remainder, name), name).toBe(false);
         }
         expect(result['proxy-groups'].filter(group => aiGroups.includes(group.name))).toHaveLength(5);
+    });
+
+    it.each([7, 2])('leaves information keywords to the client for %i sources', async count => {
+        const result = await convert(count);
+        const keywords = ['公告', '通知', '流量', '剩余', '重置', '到期', '过期', '有效期',
+            '官网', '网址', '套餐', '客服', '电报', 'Telegram', '客户端'];
+        for (const name of aiGroups) {
+            const group = byName(result, name);
+            for (const keyword of keywords) {
+                expect(group['exclude-filter'], name).not.toContain(keyword);
+                const region = name === '🌐 AI其他手动' ? '香港' : countries[aiGroups.indexOf(name)][0];
+                expect(accepts(group, region + ' ' + keyword + ' 倍率:1'), name + ' ' + keyword).toBe(true);
+            }
+        }
+        const us = byName(result, '🇺🇸 AI美国');
+        expect(accepts(us, '美国-US-1-流量倍率:1')).toBe(true);
+        expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(false);
+        const other = byName(result, '🌐 AI其他手动');
+        expect(other['exclude-filter']).toBe(countries.slice(0, 4).map(([, filter]) => filter).join('`'));
+        expect(other.filter).toBeUndefined();
     });
 
     it.each([7, 2])('normalizes names, options and all six panel sections for %i sources', async count => {
