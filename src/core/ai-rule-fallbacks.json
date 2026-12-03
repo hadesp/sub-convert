@@ -47,7 +47,10 @@
     "required": [
       "gemini.google.com",
       "generativelanguage.googleapis.com",
-      "antigravity.google"
+      "antigravity.google",
+      "daily-cloudcode-pa.googleapis.com",
+      "cloudcode-pa.googleapis.com",
+      "aicode.googleapis.com"
     ],
     "domains": [
       "+.ai.studio",

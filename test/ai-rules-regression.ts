@@ -85,6 +85,11 @@ try {
     const combinedBody = await combinedResponse.text();
     const combined = [...new Set([...updatedPrimary, ...updatedExtra])].sort();
     assert.deepEqual((load(combinedBody) as { payload: string[] }).payload, combined);
+    const requiredAntigravity = ['daily-cloudcode-pa.googleapis.com', 'cloudcode-pa.googleapis.com', 'aicode.googleapis.com', 'antigravity.google'];
+    for (const host of requiredAntigravity) {
+        assert(combined.some(domain => domain === host || domain.startsWith('+.') && (host === domain.slice(2) || host.endsWith('.' + domain.slice(2)))), host);
+        assert(primary.required.includes(host), host);
+    }
     assert.equal(Number(combinedResponse.headers.get('X-Rule-Count')), combined.length);
     for (const [filename, domains] of [['google-gemini.yaml', updatedPrimary], ['Gemini_Extra_Domain.yaml', updatedExtra]] as const) {
         const legacy = await app.request(origin + '/rules/ai/' + filename);

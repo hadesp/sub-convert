@@ -10,7 +10,7 @@ const aiBusiness = [
     '🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务',
     '🤖 国内AI服务', '🇬 谷歌服务', '📢 谷歌FCM'
 ];
-const aiNodes = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🌐 AI其他手动'];
+const aiNodes = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🇭🇰 AI香港', '🌐 AI其他手动'];
 const overseasBusiness = [
     '📹 YouTube', '🚀 GitHub', '💻 开发者服务', '📚 学术资源', '📨 Telegram', '🎧 Discord',
     '💬 即时通讯', '🌐 社交媒体', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus', '🎥 HBO',
@@ -33,7 +33,7 @@ const regularBusiness = new Set([
 const aliases = new Map([
     ['🇼🇸 台湾节点', '🇹🇼 台湾节点'],
     ['🤖 AI日本', '🇯🇵 AI日本'], ['🤖 AI新加坡', '🇸🇬 AI新加坡'],
-    ['🤖 AI美国', '🇺🇸 AI美国'], ['🤖 AI台湾', '🇹🇼 AI台湾'],
+    ['🤖 AI美国', '🇺🇸 AI美国'], ['🤖 AI台湾', '🇹🇼 AI台湾'], ['🤖 AI香港', '🇭🇰 AI香港'],
     ['🤖 AI其他手动', '🌐 AI其他手动']
 ]);
 const removedGroup = '💎 高质量节点';

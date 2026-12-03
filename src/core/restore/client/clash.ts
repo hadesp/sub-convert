@@ -15,11 +15,12 @@ const aiRegionGroups = [
     ['🇯🇵 AI日本', '🇯🇵 日本节点', '日本|东京|大阪|🇯🇵|(?i:\\bJP\\b|Japan)'],
     ['🇹🇼 AI台湾', '🇹🇼 台湾节点', '台湾|台灣|臺灣|台北|臺北|🇹🇼|🇼🇸|(?i:\\bTW\\b|Taiwan)'],
     ['🇸🇬 AI新加坡', '🇸🇬 新加坡节点', '新加坡|狮城|🇸🇬|(?i:\\bSG\\b|Singapore)'],
-    ['🇺🇸 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)']
+    ['🇺🇸 AI美国', '🇺🇸 美国节点', '美国|美國|洛杉矶|圣何塞|🇺🇸|(?i:\\bUS\\b|\\bUSA\\b|United States)'],
+    ['🇭🇰 AI香港', '🇭🇰 香港节点', '香港|🇭🇰|(?i:\\bHK\\b|\\bHKG\\b|Hong Kong|Hongkong|(?<![A-Za-z0-9])(?:HK|HKG)[-_ ]?\\d+(?![A-Za-z0-9]))']
 ] as const;
 const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
-const aiRegionExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9]))';
+const aiRegionExcludePattern = '(?i:澳门|澳門|俄罗斯|俄羅斯|🇲🇴|🇷🇺|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9]))';
 
 function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: Parser): void {
     const { aiBaseProviders, aiFallbackProviders, normalProviders, backupProviders } = pools;
@@ -29,6 +30,9 @@ function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: P
         state?.regionFilters.get(original)
         || (original === '🇹🇼 台湾节点' ? state?.regionFilters.get('🇼🇸 台湾节点') : undefined)
         || groups.find(group => group.name === original)?.filter || fallback);
+    // Preserve the previous HK exclusion for other regions without excluding
+    // Hong Kong from its own fallback group. All five share the same exclusions.
+    const hongKongFilter = regionFilters[4];
     const aiNames = [...aiRegionGroups.map(([name]) => name), aiOtherGroup];
     const generatedNames = new Set<string>([...aiNames, '🛟 灾备节点']);
 
@@ -52,9 +56,10 @@ function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: P
         }
     }
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
-        name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
+        name, type: 'fallback', interval: 300, url: 'https://gemini.google.com/',
         'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiFallbackProviders],
-        filter: regionFilters[index], 'exclude-filter': aiRegionExcludePattern
+        filter: index === 4 ? hongKongFilter : '^(?!.*(?:' + hongKongFilter + '))(?=.*(?:' + regionFilters[index] + ')).*$',
+        'exclude-filter': aiRegionExcludePattern
     }));
     replacements.push({
         name: aiOtherGroup, type: 'select', use: [...aiBaseProviders], 'empty-fallback': 'COMPATIBLE',

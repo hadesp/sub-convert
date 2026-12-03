@@ -10,7 +10,7 @@ const countries = [
     ['🇼🇸 台湾节点', '台湾|台北|🇹🇼|🇼🇸|\\bTW\\b'],
     ['🇸🇬 新加坡节点', '新加坡|🇸🇬|\\bSG\\b'],
     ['🇺🇸 美国节点', '美国|🇺🇸|\\bUS\\b'],
-    ['🇭🇰 香港节点', '香港|🇭🇰|\\bHK\\b']
+    ['🇭🇰 香港节点', '香港|🇭🇰|(?i:Hong Kong|Hongkong|\\bHK\\b|\\bHKG\\b|(?<![A-Za-z0-9])(?:HK|HKG)[-_ ]?\\d+(?![A-Za-z0-9]))']
 ];
 const low = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
 const regionFilters = new Map([
@@ -21,7 +21,7 @@ const regionFilters = new Map([
     ['💎 高质量节点', 'IEPL|IPLC|IPEL|IPEE|家宽']
 ]);
 const targets = ['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM'];
-const aiGroups = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🌐 AI其他手动'];
+const aiGroups = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🇭🇰 AI香港', '🌐 AI其他手动'];
 const choices = [...aiGroups, '🎯 全球直连'];
 const regular = ['🚀 手动选择', '♻️ 自动选择', ...[...regionFilters.keys()]
     .filter(name => name !== '💎 高质量节点').map(name => name.replace('🇼🇸', '🇹🇼'))];
@@ -134,10 +134,10 @@ describe('fixed subscription provider isolation', () => {
         const normal = count >= 5 ? providers.slice(4) : count === 4 ? [providers[3]] : providers;
         for (const name of regular) expect(byName(result, name).use, name).toEqual(normal);
         expect(byName(result, 'Custom source selector')).toMatchObject({ use: normal, filter: 'ExistingCustomFilter' });
-        for (const name of aiGroups.slice(0, 4)) expect(byName(result, name).use, name).toEqual(aiFallback);
+        for (const name of aiGroups.slice(0, 5)) expect(byName(result, name).use, name).toEqual(aiFallback);
         expect(byName(result, '🌐 AI其他手动').use).toEqual(ai);
         for (const group of result['proxy-groups']) {
-            if (aiGroups.slice(0, 4).includes(group.name)) {
+            if (aiGroups.slice(0, 5).includes(group.name)) {
                 expect(group['max-failed-times'], group.name).toBe(3);
             } else {
                 expect(group).not.toHaveProperty('max-failed-times');
@@ -178,30 +178,40 @@ describe('fixed subscription provider isolation', () => {
         expect(byName(result, '🇺🇸 美国节点')['exclude-filter']).toContain('ExistingUsExclude');
     });
 
-    it('uses regional fallback groups and keeps Hong Kong in the manual remainder', async () => {
+    it('uses five Gemini fallback groups and excludes Hong Kong from the manual remainder', async () => {
         const result = await convert(7);
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < countries.length; i++) {
             const group = byName(result, aiGroups[i]);
             expect(group).toMatchObject({
-                type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
+                type: 'fallback', interval: 300, url: 'https://gemini.google.com/',
                 'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE'
             });
-            expect(group.filter).toBe(countries[i][1]);
+            expect(group.filter).toBe(i === 4 ? countries[4][1] : '^(?!.*(?:' + countries[4][1] + '))(?=.*(?:' + countries[i][1] + ')).*$');
             expect(accepts(group, countries[i][0] + ' 专线 1x')).toBe(true);
-            for (const bad of ['香港 HK', 'HK01', 'HKG01', 'MO-03', 'RU2', '澳门 MO', '俄罗斯 RU']) {
+            for (const bad of [...(i === 4 ? [] : ['香港 HK', 'HK01', 'HKG01']), 'MO-03', 'RU2', '澳门 MO', '俄罗斯 RU']) {
                 expect(accepts(group, countries[i][0] + ' ' + bad), bad).toBe(false);
             }
         }
         const remainder = byName(result, '🌐 AI其他手动');
         expect(remainder).toMatchObject({ type: 'select', 'empty-fallback': 'COMPATIBLE' });
         expect(remainder.filter).toBeUndefined();
-        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', '香港 免费 0.1倍', '澳门 MO', '德国 低倍率', '俄罗斯 RU', '官网 公告', '剩余流量', '到期时间']) {
+        for (const name of ['澳门 MO', '德国 低倍率', '俄罗斯 RU', '官网 公告', '剩余流量', '到期时间']) {
             expect(accepts(remainder, name), name).toBe(true);
         }
-        for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW']) {
+        for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW', '香港 HK IEPL', 'Hong Kong', 'Hongkong', '🇭🇰', 'HK01', 'HKG01', '香港 免费 0.1倍']) {
             expect(accepts(remainder, name), name).toBe(false);
         }
-        expect(result['proxy-groups'].filter(group => aiGroups.includes(group.name))).toHaveLength(5);
+        expect(result['proxy-groups'].filter(group => aiGroups.includes(group.name))).toHaveLength(6);
+        const hk = byName(result, '🇭🇰 AI香港');
+        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', 'Hong Kong', 'Hongkong', '🇭🇰', '香港 免费 0.1倍']) {
+            expect(accepts(hk, name), name).toBe(true);
+        }
+        for (const name of ['日本 JP', '台湾 TW', '新加坡 SG', '美国 US', '德国 DE']) {
+            expect(accepts(hk, name), name).toBe(false);
+        }
+        for (const name of aiGroups.slice(0, 5)) {
+            expect(byName(result, name)['exclude-filter']).toBe(hk['exclude-filter']);
+        }
     });
 
     it.each([7, 2])('leaves information keywords to the client for %i sources', async count => {
@@ -212,7 +222,7 @@ describe('fixed subscription provider isolation', () => {
             const group = byName(result, name);
             for (const keyword of keywords) {
                 expect(group['exclude-filter'], name).not.toContain(keyword);
-                const region = name === '🌐 AI其他手动' ? '香港' : countries[aiGroups.indexOf(name)][0];
+                const region = name === '🌐 AI其他手动' ? '德国' : countries[aiGroups.indexOf(name)][0];
                 expect(accepts(group, region + ' ' + keyword + ' 倍率:1'), name + ' ' + keyword).toBe(true);
             }
         }
@@ -220,7 +230,7 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(us, '美国-US-1-流量倍率:1')).toBe(true);
         expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(true);
         const other = byName(result, '🌐 AI其他手动');
-        expect(other['exclude-filter']).toBe(countries.slice(0, 4).map(([, filter]) => filter).join('`'));
+        expect(other['exclude-filter']).toBe(countries.map(([, filter]) => filter).join('`'));
         expect(other.filter).toBeUndefined();
     });
 
@@ -228,13 +238,13 @@ describe('fixed subscription provider isolation', () => {
         const result = await convert(count);
         const lowRates = ['低倍率', '0.1倍', '0.01x', 'x0.2', '0.5倍率', '合适下载',
             '白嫖', '免费', '测试', '实验', 'baipiaoyes', '轻量', '小火箭'];
-        for (let i = 0; i < 4; i++) {
+        for (let i = 0; i < countries.length; i++) {
             const group = byName(result, aiGroups[i]);
             for (const label of lowRates) {
                 expect(accepts(group, countries[i][0] + ' ' + label), group.name + ' ' + label).toBe(true);
                 expect(group['exclude-filter'], label).not.toContain(label);
             }
-            expect(accepts(group, countries[i][0] + ' HK01 0.1倍')).toBe(false);
+            expect(accepts(group, countries[i][0] + ' HK01 0.1倍')).toBe(i === 4);
         }
         expect(accepts(byName(result, '🇺🇸 AI美国'), '美国-US-1-流量倍率:0.1')).toBe(true);
         const auto = byName(result, '♻️ 自动选择');
@@ -245,7 +255,8 @@ describe('fixed subscription provider isolation', () => {
         }
         expect(accepts(auto, '美国 合适下载')).toBe(false);
         expect(accepts(auto, '美国 x2')).toBe(false);
-        expect(accepts(byName(result, '🌐 AI其他手动'), '香港 下载 0.1倍')).toBe(true);
+        expect(accepts(byName(result, '🌐 AI其他手动'), '香港 下载 0.1倍')).toBe(false);
+        expect(accepts(byName(result, '🇭🇰 AI香港'), '香港 下载 0.1倍')).toBe(true);
     });
 
     it.each([7, 2])('normalizes names, options and all six panel sections for %i sources', async count => {
@@ -275,7 +286,7 @@ describe('fixed subscription provider isolation', () => {
 
     it('reuses the Taiwan filter when the input template already uses the Taiwan flag', async () => {
         const result = await convert(7, true);
-        expect(byName(result, '🇹🇼 AI台湾').filter).toBe(countries[1][1]);
+        expect(byName(result, '🇹🇼 AI台湾').filter).toContain(countries[1][1]);
         expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
         expect(result['proxy-groups'].map(group => group.name)).toEqual(topOrder);
     });
@@ -331,7 +342,7 @@ describe('fixed subscription provider isolation', () => {
         const result = await convert(scenario.count);
         const names = (numbers: number[]) => numbers.map(number => '订阅 ' + number);
         const expected = new Map<string, string[]>([
-            ...aiGroups.slice(0, 4).map(name => [name, names(scenario.aiFallback)] as [string, string[]]),
+            ...aiGroups.slice(0, 5).map(name => [name, names(scenario.aiFallback)] as [string, string[]]),
             ['🌐 AI其他手动', names(scenario.ai)],
             ['🔯 故障转移', names(scenario.fallback)],
             ['🛟 灾备节点', names(scenario.backup)]
