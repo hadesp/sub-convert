@@ -1,4 +1,5 @@
 import type { ClashType } from '../../types';
+import type { ProviderPools } from './provider-pools';
 
 const regularChoices = [
     '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🇭🇰 香港节点', '🇸🇬 新加坡节点',
@@ -37,7 +38,7 @@ const aliases = new Map([
 ]);
 const removedGroup = '💎 高质量节点';
 
-export function addNormalProviderGroups(config: ClashType): void {
+export function addNormalProviderGroups(config: ClashType, pools: ProviderPools): void {
     const definitions = [
         ['⚖️ 负载均衡', '♻️ 自动选择', 'load-balance', 'sticky-sessions'],
         ['🔯 故障转移', '♻️ 自动选择', 'fallback', undefined],
@@ -48,7 +49,8 @@ export function addNormalProviderGroups(config: ClashType): void {
         const source = groups.find(group => group.name === sourceName);
         if (!source?.use?.length) continue;
         const group = {
-            name, type, use: [...source.use], url: 'https://www.gstatic.com/generate_204',
+            name, type, use: [...(name === '🔯 故障转移' ? pools.normalFallbackProviders : source.use)],
+            url: 'https://www.gstatic.com/generate_204',
             interval: 300, 'empty-fallback': 'COMPATIBLE',
             ...(strategy ? { strategy } : {}),
             ...(source.filter !== undefined ? { filter: source.filter } : {}),
@@ -83,11 +85,12 @@ export function orderPolicyGroups(config: ClashType): void {
     const choices = regularChoices.filter(name => names.has(name));
     const directChoice = names.has('🎯 全球直连') ? ['🎯 全球直连'] : [];
     const manualChoice = names.has('🚀 手动选择') ? ['🚀 手动选择'] : [];
+    const backupChoice = names.has('🛟 灾备节点') ? ['🛟 灾备节点'] : [];
     if (hasProviders) {
         for (const group of groups) {
             if (group.type !== 'select') continue;
             if (group.name === '🚀 手动选择') {
-                group.proxies = [...choices, ...directChoice];
+                group.proxies = [...choices, ...backupChoice, ...directChoice];
             } else if (regularBusiness.has(group.name)) {
                 const old = group.proxies ?? [];
                 const preferDirect = directFirst.has(group.name) || old[0] === '🎯 全球直连';
@@ -96,7 +99,7 @@ export function orderPolicyGroups(config: ClashType): void {
             }
         }
     }
-    const leading = ['🚀 手动选择', ...regularChoices.slice(0, 3), ...aiBusiness, ...aiNodes,
+    const leading = ['🚀 手动选择', ...regularChoices.slice(0, 3), '🛟 灾备节点', ...aiBusiness, ...aiNodes,
         ...overseasBusiness, ...systemBusiness];
     const trailing = regularChoices.slice(3);
     const known = new Set([...leading, ...trailing]);

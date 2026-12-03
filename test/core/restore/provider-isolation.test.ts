@@ -37,7 +37,7 @@ const system = ['🍎 苹果服务', 'Ⓜ️ 微软服务', '💾 OneDrive', '�
     '🛑 广告过滤', '🍃 应用净化'];
 const directFirst = new Set(['💻 开发者服务', '📚 学术资源', ...system.slice(0, -3), '🤖 国内AI服务']);
 const business = ['🤖 国内AI服务', ...overseas, ...system.slice(0, -3)];
-const topOrder = ['🚀 手动选择', '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', ...targets.slice(0, 6), '🤖 国内AI服务',
+const topOrder = ['🚀 手动选择', '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🛟 灾备节点', ...targets.slice(0, 6), '🤖 国内AI服务',
     ...targets.slice(6), ...aiGroups, ...overseas, ...system, 'Custom source selector',
     'Custom second selector', ...normalChoices.slice(3)];
 const app = createApp({ repo: null });
@@ -126,14 +126,16 @@ function accepts(group: ClashType['proxy-groups'][number], name: string): boolea
 afterEach(() => vi.unstubAllGlobals());
 
 describe('fixed subscription provider isolation', () => {
-    it.each([7, 2])('isolates or falls back provider pools for %i subscriptions through /sub', async count => {
+    it.each([8, 4, 2])('isolates or falls back provider pools for %i subscriptions through /sub', async count => {
         const result = await convert(count);
         const providers = Object.keys(result['proxy-providers']);
         const ai = providers.slice(0, Math.min(count, 3));
-        const normal = count > 3 ? providers.slice(3) : providers;
+        const aiFallback = count >= 4 ? providers.slice(0, 4) : providers;
+        const normal = count >= 5 ? providers.slice(4) : count === 4 ? [providers[3]] : providers;
         for (const name of regular) expect(byName(result, name).use, name).toEqual(normal);
         expect(byName(result, 'Custom source selector')).toMatchObject({ use: normal, filter: 'ExistingCustomFilter' });
-        for (const name of aiGroups) expect(byName(result, name).use, name).toEqual(ai);
+        for (const name of aiGroups.slice(0, 4)) expect(byName(result, name).use, name).toEqual(aiFallback);
+        expect(byName(result, '🌐 AI其他手动').use).toEqual(ai);
         for (const group of result['proxy-groups']) {
             if (aiGroups.slice(0, 4).includes(group.name)) {
                 expect(group['max-failed-times'], group.name).toBe(3);
@@ -259,7 +261,7 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(byName(result, '🇹🇼 台湾节点'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🌐 AI其他手动'), '🇼🇸 01')).toBe(false);
-        expect(byName(result, '🚀 手动选择').proxies).toEqual([...normalChoices, '🎯 全球直连']);
+        expect(byName(result, '🚀 手动选择').proxies).toEqual([...normalChoices, '🛟 灾备节点', '🎯 全球直连']);
         for (const name of business) {
             const expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...normalChoices]
                 : ['🚀 手动选择', ...normalChoices, '🎯 全球直连'];
@@ -278,10 +280,11 @@ describe('fixed subscription provider isolation', () => {
         expect(result['proxy-groups'].map(group => group.name)).toEqual(topOrder);
     });
 
-    it.each([7, 2])('adds regular balancing and fallback groups for %i subscriptions', async count => {
+    it.each([8, 4, 2])('adds regular balancing and fallback groups for %i subscriptions', async count => {
         const result = await convert(count);
         const providers = Object.keys(result['proxy-providers']);
-        const normal = count > 3 ? providers.slice(3) : providers;
+        const normal = count >= 5 ? providers.slice(4) : count === 4 ? [providers[3]] : providers;
+        const normalFallback = count >= 5 ? [...normal, providers[3]] : normal;
         const auto = byName(result, '♻️ 自动选择');
         const lowGroup = byName(result, '🐢 低倍率节点');
         const cases = [
@@ -292,7 +295,8 @@ describe('fixed subscription provider isolation', () => {
         for (const [name, source, type, strategy] of cases) {
             const group = byName(result, name);
             expect(group).toMatchObject({
-                type, use: normal, interval: 300, url: 'https://www.gstatic.com/generate_204',
+                type, use: name === '🔯 故障转移' ? normalFallback : normal,
+                interval: 300, url: 'https://www.gstatic.com/generate_204',
                 'empty-fallback': 'COMPATIBLE'
             });
             expect(group.strategy).toBe(strategy);
@@ -314,5 +318,41 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(byName(result, '🔯 故障转移'), '美国 合适下载')).toBe(false);
         expect(auto.interval).toBe(600);
         expect(lowGroup.interval).toBe(600);
+    });
+
+    it.each([
+        { count: 8, ai: [1, 2, 3], aiFallback: [1, 2, 3, 4], normal: [5, 6, 7, 8], fallback: [5, 6, 7, 8, 4], backup: [4] },
+        { count: 5, ai: [1, 2, 3], aiFallback: [1, 2, 3, 4], normal: [5], fallback: [5, 4], backup: [4] },
+        { count: 4, ai: [1, 2, 3], aiFallback: [1, 2, 3, 4], normal: [4], fallback: [4], backup: [4] },
+        { count: 3, ai: [1, 2, 3], aiFallback: [1, 2, 3], normal: [1, 2, 3], fallback: [1, 2, 3], backup: [1, 2, 3] },
+        { count: 2, ai: [1, 2], aiFallback: [1, 2], normal: [1, 2], fallback: [1, 2], backup: [1, 2] },
+        { count: 1, ai: [1], aiFallback: [1], normal: [1], fallback: [1], backup: [1] }
+    ])('reserves a final disaster recovery provider for $count subscriptions', async scenario => {
+        const result = await convert(scenario.count);
+        const names = (numbers: number[]) => numbers.map(number => '订阅 ' + number);
+        const expected = new Map<string, string[]>([
+            ...aiGroups.slice(0, 4).map(name => [name, names(scenario.aiFallback)] as [string, string[]]),
+            ['🌐 AI其他手动', names(scenario.ai)],
+            ['🔯 故障转移', names(scenario.fallback)],
+            ['🛟 灾备节点', names(scenario.backup)]
+        ]);
+        for (const group of result['proxy-groups']) {
+            if (!group.use) continue;
+            expect(group.use.length, group.name).toBeGreaterThan(0);
+            expect(group.use, group.name).toEqual(expected.get(group.name) ?? names(scenario.normal));
+            if (scenario.count >= 5 && !expected.has(group.name)) {
+                expect(group.use, group.name).not.toContain('订阅 4');
+            }
+        }
+        const backup = byName(result, '🛟 灾备节点');
+        expect(backup).toEqual({
+            name: '🛟 灾备节点', type: 'select', use: names(scenario.backup), 'empty-fallback': 'COMPATIBLE'
+        });
+        expect(accepts(backup, '香港 流量 下载 0.01倍')).toBe(true);
+        expect(result['proxy-groups'].slice(0, 5).map(group => group.name)).toEqual([
+            '🚀 手动选择', '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🛟 灾备节点'
+        ]);
+        for (const name of business) expect(byName(result, name).proxies).not.toContain('🛟 灾备节点');
+        for (const name of targets) expect(byName(result, name).proxies).toEqual(choices);
     });
 });

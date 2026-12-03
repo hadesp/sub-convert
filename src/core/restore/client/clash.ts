@@ -4,6 +4,7 @@ import { HTTPException } from 'hono/http-exception';
 import { AI_MANUAL_GROUP } from '../../../config';
 import { highMultiplierPattern, isHighMultiplier } from '../../parser/subscription';
 import { addNormalProviderGroups, normalizePolicyNames, orderPolicyGroups } from '../group-layout';
+import { splitProviderPools, type ProviderPools } from '../provider-pools';
 
 // Group-level only: download nodes remain available in manual/low-rate pools.
 const lowMultiplierPattern = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
@@ -20,18 +21,16 @@ const aiOtherGroup = '🌐 AI其他手动';
 const aiBusinessGroups = new Set(['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM']);
 const aiRegionExcludePattern = '(?i:香港|澳门|澳門|俄罗斯|俄羅斯|🇭🇰|🇲🇴|🇷🇺|Hong Kong|Macau|Macao|Russia|(?<![A-Za-z0-9])(?:HK|HKG|MO|MAC|RU|RUS)(?:[-_ ]?\\d+(?:[-_ ]?[A-Za-z]{2,})?)?(?![A-Za-z0-9]))';
 
-function isolateProviderPools(config: ClashType, state?: Parser): void {
-    const providers = Object.keys(config['proxy-providers'] ?? {});
-    if (!providers.length) return;
-    const aiProviders = providers.slice(0, Math.min(providers.length, 3));
-    const normalProviders = providers.length > 3 ? providers.slice(3) : providers;
+function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: Parser): void {
+    const { aiBaseProviders, aiFallbackProviders, normalProviders, backupProviders } = pools;
+    if (!aiBaseProviders.length) return;
     const groups = config['proxy-groups'];
     const regionFilters = aiRegionGroups.map(([, original, fallback]) =>
         state?.regionFilters.get(original)
         || (original === '🇹🇼 台湾节点' ? state?.regionFilters.get('🇼🇸 台湾节点') : undefined)
         || groups.find(group => group.name === original)?.filter || fallback);
     const aiNames = [...aiRegionGroups.map(([name]) => name), aiOtherGroup];
-    const aiNameSet = new Set<string>(aiNames);
+    const generatedNames = new Set<string>([...aiNames, '🛟 灾备节点']);
 
     // Inline sources expose the same restored objects as the top-level list.
     // Limit explicit node references as well as use so mixed inputs stay isolated.
@@ -43,7 +42,7 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     }
     const nodeNames = new Set(config.proxies.map(proxy => proxy.name));
     for (const group of groups) {
-        if (aiNameSet.has(group.name) || aiBusinessGroups.has(group.name)) continue;
+        if (generatedNames.has(group.name) || aiBusinessGroups.has(group.name)) continue;
         if (group.use?.length) {
             group.use = [...normalProviders];
             delete group['include-all'];
@@ -54,14 +53,17 @@ function isolateProviderPools(config: ClashType, state?: Parser): void {
     }
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
         name, type: 'fallback', interval: 300, url: 'https://ios.chat.openai.com/public-api/mobile/server_status/v1',
-        'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiProviders],
+        'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiFallbackProviders],
         filter: regionFilters[index], 'exclude-filter': aiRegionExcludePattern
     }));
     replacements.push({
-        name: aiOtherGroup, type: 'select', use: [...aiProviders], 'empty-fallback': 'COMPATIBLE',
+        name: aiOtherGroup, type: 'select', use: [...aiBaseProviders], 'empty-fallback': 'COMPATIBLE',
         'exclude-filter': regionFilters.join('`')
     });
-    config['proxy-groups'] = groups.filter(group => !aiNameSet.has(group.name));
+    replacements.push({
+        name: '🛟 灾备节点', type: 'select', use: [...backupProviders], 'empty-fallback': 'COMPATIBLE'
+    });
+    config['proxy-groups'] = groups.filter(group => !generatedNames.has(group.name));
     config['proxy-groups'].push(...replacements);
     for (const group of config['proxy-groups']) {
         if (!aiBusinessGroups.has(group.name)) continue;
@@ -95,7 +97,7 @@ export class ClashClient {
 
     public getOriginConfig(vpsMap: VpsMap): ClashType {
         const config = this.confuseConfig;
-        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', '⚖️ 负载均衡', '🔯 故障转移', '⚖️ 低倍均衡', ...aiRegionGroups.map(([name]) => name), aiOtherGroup, ...(config['proxy-groups'] ?? []).map(g => g.name)]);
+        const names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL', '⚖️ 负载均衡', '🔯 故障转移', '⚖️ 低倍均衡', '🛟 灾备节点', ...aiRegionGroups.map(([name]) => name), aiOtherGroup, ...(config['proxy-groups'] ?? []).map(g => g.name)]);
         const references = new Map<string, string>();
         const restored = new Map<string, Record<string, any>>();
         const fail = (count = 1): never => {
@@ -221,8 +223,9 @@ export class ClashClient {
             }
         }
         normalizePolicyNames(config);
-        isolateProviderPools(config, this.state);
-        addNormalProviderGroups(config);
+        const pools = splitProviderPools(Object.keys(providers));
+        isolateProviderPools(config, pools, this.state);
+        addNormalProviderGroups(config, pools);
         orderPolicyGroups(config);
         const removed = new Set<string>();
         // User authorized removing empty node-only groups and their references.
