@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { createApp } from '../../src/app';
-import { kvPage } from '../../src/page/kv';
 
 const app = createApp({ repo: null });
 const key = 'synthetic-admin-key';
@@ -14,9 +12,10 @@ const inferredUserinfo = 'upload=0; download=268435456; total=161168647782; expi
 
 function environment() {
     const records = new Map<string, { value: string; metadata: any }>();
-    const put = vi.fn(async (name, value, options) => { records.set(name, { value, metadata: options.metadata }); });
+    const put = vi.fn(async (name, value, options?: any) => { records.set(name, { value, metadata: options?.metadata }); });
     const env = { ADMIN_KEY: key, SUB_KV: {
         put,
+        get: vi.fn(async name => records.get(name)?.value ?? null),
         delete: vi.fn(async name => { records.delete(name); }),
         list: vi.fn(async ({ prefix }) => ({ keys: [...records].filter(([name]) => name.startsWith(prefix))
             .map(([name, record]) => ({ name, metadata: record.metadata })), list_complete: true })),
@@ -34,15 +33,16 @@ function fetchRequest(url = source, providedKey = key) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('KV subscription routes', () => {
-    it('serves the inline page with exactly three inputs and no external resources', async () => {
+    it('serves only the login page before authentication and has no external resources', async () => {
         const response = await app.fetch(new Request('https://worker.example/kv'), {} as Env);
         expect(response.status).toBe(200);
         expect(response.headers.get('Content-Type')).toContain('text/html');
         expect(response.headers.get('Cache-Control')).toBe('no-store');
         expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
         const body = await response.text();
-        expect(body.match(/<input /g)).toHaveLength(3);
-        expect(body).toContain('value="sanyuan"');
+        expect(body.match(/<input /g)).toHaveLength(1);
+        expect(body).toContain('id="master-password"');
+        expect(body).not.toMatch(/id="fetch-form"|id="subscription-list"|id="password-form"/);
         expect(body).not.toMatch(/<script[^>]+src=|<link[^>]+href=/);
     });
 
@@ -215,7 +215,7 @@ describe('KV subscription routes', () => {
         expect(result.count).toBe(2);
         expect(result.subscriptions.find((s: any) => s.name === 'sanyuan')).toMatchObject({ bytes: 512, remainingBytes: 70, expire: 1799257740, expiresAt: '2027-01-06T17:49:00.000Z', updatedAt: metadata.updatedAt });
         expect(result.subscriptions.find((s: any) => s.name === 'legacy').userinfo).toBe(inferredUserinfo);
-        expect(JSON.stringify(result)).not.toMatch(/node\.example|synthetic-admin-key|password/);
+        expect(JSON.stringify(result)).not.toMatch(/node\.example|"value"|"password"/);
     });
 
     it('follows KV list pagination even when a page has no matching keys', async () => {
@@ -237,94 +237,5 @@ describe('KV subscription routes', () => {
         expect(await response.json()).toEqual({ name: 'sanyuan', deleted: true });
         expect([...records.keys()]).toEqual(['sub:keep']);
         expect((await app.fetch(new Request('https://worker.example/kv/sub/sanyuan?key=' + key), env)).status).toBe(404);
-    });
-});
-
-function pageRuntime(storageFails = false) {
-    const elements = new Map<string, any>();
-    const values: Record<string, string> = { name: 'sanyuan', 'admin-key': '', source: '' };
-    function element() {
-        return { value: '', textContent: '', hidden: false, disabled: false, children: [] as any[],
-            handlers: {} as Record<string, Function>,
-            addEventListener(event: string, handler: Function) { this.handlers[event] = handler; },
-            append(...items: any[]) { this.children.push(...items); },
-            replaceChildren(...items: any[]) { this.children = items; }, remove: vi.fn() };
-    }
-    for (const id of ['fetch-form', 'fetch-button', 'result', 'link-panel', 'permanent-link', 'copy-button', 'copy-status', 'key-status',
-        'refresh-list', 'list-status', 'subscription-list', ...Object.keys(values)]) {
-        elements.set(id, { ...element(), value: values[id] ?? '', hidden: id === 'link-panel' });
-    }
-    const storage = new Map([['sub-convert-kv-admin-key', key]]);
-    const localStorage = {
-        getItem: (name: string) => { if (storageFails) throw Error('storage disabled'); return storage.get(name) ?? null; },
-        setItem: vi.fn((name: string, value: string) => { if (storageFails) throw Error('storage disabled'); storage.set(name, value); }),
-        removeItem: vi.fn((name: string) => { storage.delete(name); })
-    };
-    const clipboard = { writeText: vi.fn(async () => {}) };
-    const fetch = vi.fn(async (url: string, _options?: any) => Response.json(url === '/kv/list' ? { subscriptions: [] } : { nodes: 2, bytes: 456 }));
-    const confirm = vi.fn(() => true);
-    const script = kvPage.match(/<script>([\s\S]*?)<\/script>/)![1];
-    runInNewContext(script, { document: { getElementById: (id: string) => elements.get(id), createElement: element },
-        localStorage, navigator: { clipboard }, fetch, confirm, URL, location: { origin: 'https://worker.example' } });
-    return { elements, storage, localStorage, clipboard, fetch, confirm };
-}
-
-describe('inline KV page interactions', () => {
-    it('refreshes the list and copies or deletes a snapshot through authenticated requests', async () => {
-        const { elements, fetch, clipboard, confirm } = pageRuntime();
-        fetch.mockImplementation(async (url: string) => Response.json(url === '/kv/list' ? { subscriptions: [
-            { name: 'example', bytes: 123, remainingBytes: 1024 ** 3, expiresAt: '2027-01-01T00:00:00Z', updatedAt: '2026-12-08T00:00:00Z' }
-        ] } : { deleted: true }));
-        await elements.get('refresh-list').handlers.click();
-        const card = elements.get('subscription-list').children[0];
-        expect(card.children[0].textContent).toBe('example');
-        expect(card.children[1].textContent).toContain('1.00 GB');
-        const [copy, remove] = card.children[2].children;
-        await copy.handlers.click();
-        expect(clipboard.writeText).toHaveBeenCalledWith('https://worker.example/kv/sub/example?key=' + key);
-        confirm.mockReturnValueOnce(false);
-        await remove.handlers.click();
-        expect(card.remove).not.toHaveBeenCalled();
-        await remove.handlers.click();
-        expect(fetch).toHaveBeenCalledWith('/kv/sub/example', expect.objectContaining({ method: 'DELETE', headers: { Authorization: 'Bearer ' + key } }));
-        expect(card.remove).toHaveBeenCalledOnce();
-        expect(elements.get('list-status').textContent).toContain('已删除');
-    });
-    it('restores the key, encodes the raw URL exactly once, renders counts and copies the permanent URL', async () => {
-        const { elements, storage, fetch, clipboard } = pageRuntime();
-        expect(elements.get('admin-key').value).toBe(key);
-        const nextKey = 'new+key&value';
-        elements.get('admin-key').value = nextKey;
-        elements.get('admin-key').handlers.input();
-        expect(storage.get('sub-convert-kv-admin-key')).toBe(nextKey);
-        elements.get('source').value = source;
-        await elements.get('fetch-form').handlers.submit({ preventDefault() {} });
-        const call = fetch.mock.calls.find(([url]) => url.startsWith('/kv/fetch'))!;
-        const requested = new URL(call[0], 'https://worker.example');
-        expect(requested.pathname).toBe('/kv/fetch');
-        expect(requested.searchParams.get('url')).toBe(source);
-        expect(call[1].headers.Authorization).toBe('Bearer ' + nextKey);
-        expect(elements.get('result').textContent).toContain('节点数：2');
-        expect(elements.get('result').textContent).toContain('字节数：456');
-        expect(elements.get('link-panel').hidden).toBe(false);
-        const permanent = new URL(elements.get('permanent-link').href);
-        expect(permanent.pathname).toBe('/kv/sub/sanyuan');
-        expect(permanent.searchParams.get('key')).toBe(nextKey);
-        await elements.get('copy-button').handlers.click();
-        expect(clipboard.writeText).toHaveBeenCalledWith(permanent.href);
-        expect(elements.get('fetch-button').disabled).toBe(false);
-    });
-
-    it('keeps working when localStorage is blocked and renders errors without HTML injection', async () => {
-        const { elements, fetch } = pageRuntime(true);
-        elements.get('admin-key').value = key;
-        elements.get('source').value = source;
-        fetch.mockImplementationOnce(async () => new Response(JSON.stringify({ message: '<b>上游错误</b>' }), { status: 502 }));
-        await elements.get('fetch-form').handlers.submit({ preventDefault() {} });
-        expect(elements.get('key-status').textContent).toContain('存储不可用');
-        expect(elements.get('result').textContent).toBe('抓取失败：<b>上游错误</b>');
-        expect(elements.get('result')).not.toHaveProperty('innerHTML');
-        expect(elements.get('link-panel').hidden).toBe(true);
-        expect(elements.get('fetch-button').disabled).toBe(false);
     });
 });

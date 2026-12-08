@@ -4,7 +4,8 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { JSON_SCHEMA, load } from 'js-yaml';
 import { base64Decode } from 'cloudflare-tools';
-import { safeEqualString } from '../shared/adminKey';
+import { authorizeAdmin, clearAdminSession, getMasterKey, matchesKey, privateKvHeaders, providedKey,
+    randomSubscriptionKey, sameOrigin, setAdminSession, validatePassword } from '../shared/kvAuth';
 import { summarizeUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
 
 export const kvRoute = new Hono<AppBindings>();
@@ -17,18 +18,44 @@ interface SubscriptionMetadata {
     updatedAt: string;
     contentType: string;
     userinfo?: string;
+    subKey?: string;
 }
 
-function authorize(c: Context<AppBindings>): KVNamespace {
-    c.header('Cache-Control', 'no-store');
-    c.header('Referrer-Policy', 'no-referrer');
-    if (!c.env.ADMIN_KEY || !c.env.SUB_KV) {
-        throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
-    }
-    const key = c.req.header('Authorization')?.replace(/^Bearer /, '') ?? c.req.query('key') ?? '';
-    if (!safeEqualString(key, c.env.ADMIN_KEY)) throw new HTTPException(401, { message: 'ADMIN_KEY 无效。' });
-    return c.env.SUB_KV;
+async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknown>> {
+    const text = await readSubscriptionBody(c.req.raw.body);
+    if (encoder.encode(text).byteLength > 16_384) throw new HTTPException(413, { message: '请求内容过大。' });
+    try {
+        const value = JSON.parse(text);
+        if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+    } catch { /* Reject malformed JSON without echoing secrets. */ }
+    throw new HTTPException(400, { message: '请求需为 JSON 对象。' });
 }
+
+kvRoute.post('/kv/login', async c => {
+    privateKvHeaders(c); sameOrigin(c);
+    const master = await getMasterKey(c.env);
+    if (!c.env.SUB_KV || !master) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
+    const data = await jsonInput(c);
+    if (typeof data.password !== 'string' || !matchesKey(data.password, master)) throw new HTTPException(401, { message: '主密码错误。' });
+    await setAdminSession(c, master);
+    return c.json({ ok: true });
+});
+
+kvRoute.post('/kv/logout', c => {
+    privateKvHeaders(c); sameOrigin(c); clearAdminSession(c);
+    return c.json({ ok: true });
+});
+
+kvRoute.post('/kv/password', async c => {
+    const { kv, masterKey } = await authorizeAdmin(c);
+    const data = await jsonInput(c);
+    if (typeof data.oldPassword !== 'string' || !matchesKey(data.oldPassword, masterKey)) throw new HTTPException(401, { message: '当前主密码错误。' });
+    const password = validatePassword(data.newPassword, 8);
+    if (data.confirmPassword !== undefined && data.confirmPassword !== password) throw new HTTPException(400, { message: '两次新密码不一致。' });
+    await kv.put('sys:admin_key', password);
+    await setAdminSession(c, password);
+    return c.json({ ok: true });
+});
 
 function subscriptionName(value: string | undefined): string {
     if (!value || !/^[\p{L}\p{N}_-]{1,64}$/u.test(value)) {
@@ -132,30 +159,41 @@ function subscriptionDetails(body: string): { nodes: number; contentType: string
     throw new HTTPException(422, { message: '上游响应不是有效的节点订阅。' });
 }
 
-async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string) {
+async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string, requestedSubKey?: unknown) {
     const details = subscriptionDetails(body);
+    const previous = await readStoredSubscription(kv, name);
+    const subKey = requestedSubKey !== undefined && requestedSubKey !== '' ? validatePassword(requestedSubKey)
+        : previous.metadata?.subKey ?? (previous.value === null ? randomSubscriptionKey() : undefined);
     const metadata: SubscriptionMetadata = {
-        ...details, userinfo: upstreamUserinfo || details.userinfo,
+        ...details, userinfo: upstreamUserinfo || details.userinfo, ...(subKey ? { subKey } : {}),
         bytes: encoder.encode(body).byteLength, updatedAt: new Date().toISOString()
     };
     await kv.put('sub:' + name, body, { metadata });
-    return c.json({ name, nodes: metadata.nodes, bytes: metadata.bytes, updatedAt: metadata.updatedAt });
+    return c.json({ name, nodes: metadata.nodes, bytes: metadata.bytes, updatedAt: metadata.updatedAt,
+        subKey: subKey ?? null, accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 }
 
 kvRoute.get('/kv/fetch', async c => {
-    const kv = authorize(c);
+    const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.query('name'));
     const source = c.req.query('url');
     if (!source || source.length > 16_384) throw new HTTPException(400, { message: '请提供有效的临时订阅链接。' });
     const { body, userinfo } = await fetchSubscription(source);
-    return saveSubscription(c, kv, name, body, userinfo);
+    return saveSubscription(c, kv, name, body, userinfo, c.req.query('subKey'));
 });
 
 // Manual upload: POST /kv/fetch?name=... with the unmodified YAML as the request body.
 kvRoute.post('/kv/fetch', async c => {
-    const kv = authorize(c);
+    const { kv } = await authorizeAdmin(c);
+    if (c.req.header('Content-Type')?.includes('application/json')) {
+        const data = await jsonInput(c);
+        const name = subscriptionName(typeof data.name === 'string' ? data.name : undefined);
+        if (typeof data.url !== 'string' || !data.url || data.url.length > 16_384) throw new HTTPException(400, { message: '请提供有效的临时订阅链接。' });
+        const { body, userinfo } = await fetchSubscription(data.url);
+        return saveSubscription(c, kv, name, body, userinfo, data.subKey);
+    }
     const name = subscriptionName(c.req.query('name'));
-    return saveSubscription(c, kv, name, await readSubscriptionBody(c.req.raw.body));
+    return saveSubscription(c, kv, name, await readSubscriptionBody(c.req.raw.body), undefined, c.req.query('subKey'));
 });
 
 async function readStoredSubscription(kv: KVNamespace, name: string) {
@@ -164,7 +202,7 @@ async function readStoredSubscription(kv: KVNamespace, name: string) {
 }
 
 kvRoute.get('/kv/list', async c => {
-    const kv = authorize(c);
+    const { kv, masterKey } = await authorizeAdmin(c);
     const subscriptions = new Map<string, Record<string, unknown>>();
     // Existing deployed snapshots used subscription:. New writes use sub:.
     for (const prefix of ['sub:', 'subscription:']) {
@@ -188,6 +226,7 @@ kvRoute.get('/kv/list', async c => {
                     }
                 }
                 subscriptions.set(name, { name, bytes, updatedAt: metadata?.updatedAt ?? null,
+                    subKey: metadata?.subKey ?? null, accessKey: metadata?.subKey ?? c.env.ADMIN_KEY ?? masterKey,
                     userinfo: userinfo ?? null, ...summarizeUserinfo(userinfo) });
             }
             cursor = page.list_complete ? undefined : page.cursor;
@@ -198,7 +237,7 @@ kvRoute.get('/kv/list', async c => {
 });
 
 kvRoute.delete('/kv/sub/:name', async c => {
-    const kv = authorize(c);
+    const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     // Deleting both prefixes also prevents an older snapshot reappearing.
     await kv.delete('sub:' + name);
@@ -206,10 +245,29 @@ kvRoute.delete('/kv/sub/:name', async c => {
     return c.json({ name, deleted: true });
 });
 
+kvRoute.post('/kv/sub/:name/password', async c => {
+    const { kv } = await authorizeAdmin(c);
+    const name = subscriptionName(c.req.param('name'));
+    const data = await jsonInput(c);
+    const subKey = validatePassword(data.newPassword);
+    const stored = await readStoredSubscription(kv, name);
+    if (stored.value === null) throw new HTTPException(404, { message: '尚未固化这个订阅。' });
+    const metadata = stored.metadata ?? { ...subscriptionDetails(stored.value), bytes: encoder.encode(stored.value).byteLength, updatedAt: new Date().toISOString() };
+    await kv.put('sub:' + name, stored.value, { metadata: { ...metadata, subKey } });
+    return c.json({ name, subKey, accessKey: subKey });
+});
+
 kvRoute.get('/kv/sub/:name', async c => {
-    const kv = authorize(c);
+    privateKvHeaders(c);
+    const kv = c.env.SUB_KV;
+    const masterKey = await getMasterKey(c.env);
+    if (!kv || !masterKey) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
     const name = subscriptionName(c.req.param('name'));
     const stored = await readStoredSubscription(kv, name);
+    const key = providedKey(c);
+    const allowed = matchesKey(key, masterKey) || (stored.metadata?.subKey
+        ? matchesKey(key, stored.metadata.subKey) : matchesKey(key, c.env.ADMIN_KEY));
+    if (!allowed) throw new HTTPException(401, { message: '订阅密码无效。' });
     if (stored.value === null) throw new HTTPException(404, { message: '尚未固化这个订阅。' });
     let userinfo = stored.metadata?.userinfo?.trim();
     // Backwards compatibility for snapshots saved before userinfo was persisted.

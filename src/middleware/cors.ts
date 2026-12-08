@@ -6,7 +6,7 @@ export function corsMiddleware(): MiddlewareHandler<AppBindings> {
     return cors({
         origin: '*',
         allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-        allowHeaders: ['Content-Type', 'Authorization'],
+        allowHeaders: ['Content-Type', 'Authorization', 'X-Key'],
         maxAge: 86400
     });
 }
