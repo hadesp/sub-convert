@@ -12,6 +12,9 @@ export const kvPage = String.raw`<!doctype html>
     input:focus{outline:2px solid #168176;outline-offset:2px}button{padding:11px 18px;border:0;border-radius:6px;background:#136f65;color:white;font:inherit;cursor:pointer}
     button:disabled{opacity:.55;cursor:wait}form>button{margin-top:22px;width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 ui-monospace,monospace}
     #link-panel{margin-top:24px;padding-top:16px;border-top:1px solid #e1e5e8}a{display:block;margin:8px 0 14px;overflow-wrap:anywhere;color:#136f65}small{display:block;color:#65717b}
+    #subscriptions-panel{margin-top:28px;border-top:1px solid #e1e5e8;padding-top:16px}h2{font-size:20px}
+    article{margin:12px 0;padding:14px;border:1px solid #e1e5e8;border-radius:6px;overflow-wrap:anywhere}
+    .actions{display:flex;gap:10px;margin-top:10px}.danger{background:#a12c35}
     @media(max-width:680px){main{margin:20px 12px;padding:22px}}
   </style>
 </head>
@@ -35,6 +38,12 @@ export const kvPage = String.raw`<!doctype html>
     <button id="copy-button" type="button">一键复制</button>
     <small id="copy-status" role="status"></small>
   </section>
+  <section id="subscriptions-panel">
+    <h2>已存订阅</h2>
+    <button id="refresh-list" type="button">刷新列表</button>
+    <small id="list-status" role="status">填写管理密钥后可刷新列表。</small>
+    <div id="subscription-list"></div>
+  </section>
 </main>
 <script>
 (() => {
@@ -51,7 +60,59 @@ export const kvPage = String.raw`<!doctype html>
     }
   }
   try { keyInput.value = localStorage.getItem(storageKey) || ''; } catch {}
-  keyInput.addEventListener('input', saveKey);
+  const permanentLink = name => new URL('/kv/sub/' + encodeURIComponent(name) + '?key=' + encodeURIComponent(keyInput.value), location.origin).href;
+  keyInput.addEventListener('input', () => {
+    saveKey(); get('subscription-list').replaceChildren();
+    get('list-status').textContent = '密钥已变更，请刷新列表。';
+  });
+  async function refreshList() {
+    if (!keyInput.value) { get('list-status').textContent = '请先填写 ADMIN_KEY。'; return; }
+    const key = keyInput.value;
+    get('refresh-list').disabled = true;
+    get('list-status').textContent = '正在加载…';
+    try {
+      const response = await fetch('/kv/list', { headers: { Authorization: 'Bearer ' + key }, cache: 'no-store', redirect: 'error' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || 'HTTP ' + response.status);
+      if (key !== keyInput.value) return;
+      const items = Array.isArray(data.subscriptions) ? data.subscriptions : [];
+      get('subscription-list').replaceChildren();
+      for (const item of items) {
+        const card = document.createElement('article');
+        const title = document.createElement('strong'); title.textContent = item.name; card.append(title);
+        const detail = document.createElement('small');
+        const remaining = item.remainingBytes == null ? '未知' : (item.remainingBytes / 1024 ** 3).toFixed(2) + ' GB';
+        const expiry = item.expiresAt ? new Date(item.expiresAt).toLocaleString('zh-CN') : '未提供';
+        const updated = item.updatedAt ? new Date(item.updatedAt).toLocaleString('zh-CN') : '未提供';
+        detail.textContent = '大小：' + item.bytes + ' bytes ｜ 剩余：' + remaining + ' ｜ 到期：' + expiry + ' ｜ 更新：' + updated;
+        card.append(detail);
+        const actions = document.createElement('div'); actions.className = 'actions';
+        const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制永久链接';
+        copy.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(permanentLink(item.name)); get('list-status').textContent = '已复制：' + item.name; }
+          catch { get('list-status').textContent = '复制失败，请使用页面上方的永久链接。'; }
+        });
+        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = '删除';
+        remove.addEventListener('click', async () => {
+          if (!confirm('确定删除订阅「' + item.name + '」？')) return;
+          remove.disabled = true;
+          try {
+            const response = await fetch('/kv/sub/' + encodeURIComponent(item.name), { method: 'DELETE',
+              headers: { Authorization: 'Bearer ' + keyInput.value }, cache: 'no-store', redirect: 'error' });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || 'HTTP ' + response.status);
+            card.remove(); get('list-status').textContent = '已删除：' + item.name;
+          } catch (error) { get('list-status').textContent = '删除失败：' + error.message; }
+          finally { remove.disabled = false; }
+        });
+        actions.append(copy, remove); card.append(actions); get('subscription-list').append(card);
+      }
+      get('list-status').textContent = items.length ? '共 ' + items.length + ' 个订阅。' : '暂无已存订阅。';
+    } catch (error) { get('list-status').textContent = '加载失败：' + error.message; }
+    finally { get('refresh-list').disabled = false; }
+  }
+  get('refresh-list').addEventListener('click', refreshList);
+  if (keyInput.value) refreshList();
   get('fetch-form').addEventListener('submit', async event => {
     event.preventDefault();
     const name = get('name').value.trim();
@@ -75,6 +136,7 @@ export const kvPage = String.raw`<!doctype html>
       get('permanent-link').href = link;
       get('permanent-link').textContent = link;
       get('link-panel').hidden = false;
+      await refreshList();
     } catch (error) {
       get('result').textContent = '抓取失败：' + (error instanceof Error ? error.message : '请求失败');
     } finally {

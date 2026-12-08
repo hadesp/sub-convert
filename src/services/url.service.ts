@@ -4,6 +4,7 @@ import { dump } from 'js-yaml';
 import { DEFAULT_CONFIG } from '../config';
 import { Confuse } from '../core/confuse';
 import { Restore } from '../core/restore';
+import { optimizeClashOutput } from '../core/restore/optimize-output';
 
 export interface SubPayload {
     body: string;
@@ -14,6 +15,13 @@ export class UrlService {
     constructor(private readonly repo: IUrlRepository | null) {}
 
     async toSub(request: Request, env: Env, convertType: string): Promise<SubPayload> {
+        if (['clash', 'clashr'].includes(convertType)) {
+            const url = new URL(request.url);
+            if (!url.searchParams.has('expand')) {
+                url.searchParams.set('expand', 'false');
+                request = new Request(url, request);
+            }
+        }
         const confuse = new Confuse(env);
         await confuse.setSubUrls(request);
 
@@ -21,6 +29,7 @@ export class UrlService {
 
         if (['clash', 'clashr'].includes(convertType)) {
             const originConfig = await restore.getClashConfig();
+            optimizeClashOutput(originConfig);
             return {
                 body: dump(originConfig, { indent: 2, lineWidth: 200 }),
                 contentType: 'text/yaml; charset=UTF-8'

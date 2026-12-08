@@ -5,6 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 import { JSON_SCHEMA, load } from 'js-yaml';
 import { base64Decode } from 'cloudflare-tools';
 import { safeEqualString } from '../shared/adminKey';
+import { summarizeUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
 
 export const kvRoute = new Hono<AppBindings>();
 const maximumBytes = 8 * 1024 * 1024;
@@ -15,17 +16,18 @@ interface SubscriptionMetadata {
     bytes: number;
     updatedAt: string;
     contentType: string;
+    userinfo?: string;
 }
 
 function authorize(c: Context<AppBindings>): KVNamespace {
     c.header('Cache-Control', 'no-store');
     c.header('Referrer-Policy', 'no-referrer');
-    if (!c.env.ADMIN_KEY || !c.env.SUBSCRIPTION_KV) {
+    if (!c.env.ADMIN_KEY || !c.env.SUB_KV) {
         throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
     }
     const key = c.req.header('Authorization')?.replace(/^Bearer /, '') ?? c.req.query('key') ?? '';
     if (!safeEqualString(key, c.env.ADMIN_KEY)) throw new HTTPException(401, { message: 'ADMIN_KEY 无效。' });
-    return c.env.SUBSCRIPTION_KV;
+    return c.env.SUB_KV;
 }
 
 function subscriptionName(value: string | undefined): string {
@@ -57,7 +59,26 @@ function sourceUrl(value: string): URL {
     return url;
 }
 
-async function fetchSubscription(source: string): Promise<string> {
+async function readSubscriptionBody(body: ReadableStream<Uint8Array> | null): Promise<string> {
+    if (!body) throw new HTTPException(422, { message: '订阅内容为空。' });
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = '';
+    for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > maximumBytes) {
+            await reader.cancel();
+            throw new HTTPException(413, { message: '订阅内容超过 8 MiB。' });
+        }
+        text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+}
+
+async function fetchSubscription(source: string): Promise<{ body: string; userinfo?: string }> {
     let url = sourceUrl(source);
     const signal = AbortSignal.timeout(20_000);
     let response: Response;
@@ -77,29 +98,17 @@ async function fetchSubscription(source: string): Promise<string> {
             await response.body?.cancel();
             throw new HTTPException(502, { message: '上游订阅返回 HTTP ' + response.status + '。' });
         }
-        if (!response.body) throw new HTTPException(422, { message: '上游订阅内容为空。' });
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let bytes = 0;
-        let text = '';
-        for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            bytes += value.byteLength;
-            if (bytes > maximumBytes) {
-                await reader.cancel();
-                throw new HTTPException(413, { message: '订阅内容超过 8 MiB。' });
-            }
-            text += decoder.decode(value, { stream: true });
-        }
-        return text + decoder.decode();
+        return {
+            body: await readSubscriptionBody(response.body),
+            userinfo: response.headers.get('subscription-userinfo')?.trim() || undefined
+        };
     } catch (error) {
         if (error instanceof HTTPException) throw error;
         throw new HTTPException(502, { message: signal.aborted ? '抓取上游订阅超时。' : '无法连接上游订阅。' });
     }
 }
 
-function subscriptionDetails(body: string): { nodes: number; contentType: string } {
+function subscriptionDetails(body: string): { nodes: number; contentType: string; userinfo?: string } {
     let config: unknown;
     try { config = load(body, { schema: JSON_SCHEMA }); } catch { /* Try share links below. */ }
     if (config && typeof config === 'object' && 'proxies' in config) {
@@ -108,7 +117,7 @@ function subscriptionDetails(body: string): { nodes: number; contentType: string
             && typeof node.name === 'string' && node.name && typeof node.type === 'string' && node.type
             && typeof node.server === 'string' && node.server && Number.isInteger(Number(node.port))
             && Number(node.port) > 0 && Number(node.port) <= 65535)) {
-            return { nodes: proxies.length, contentType: 'text/yaml; charset=UTF-8' };
+            return { nodes: proxies.length, contentType: 'text/yaml; charset=UTF-8', userinfo: userinfoFromNodeNames(proxies.map(node => node.name)) };
         }
         throw new HTTPException(422, { message: '订阅没有有效的 proxies 节点列表。' });
     }
@@ -123,25 +132,94 @@ function subscriptionDetails(body: string): { nodes: number; contentType: string
     throw new HTTPException(422, { message: '上游响应不是有效的节点订阅。' });
 }
 
+async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string) {
+    const details = subscriptionDetails(body);
+    const metadata: SubscriptionMetadata = {
+        ...details, userinfo: upstreamUserinfo || details.userinfo,
+        bytes: encoder.encode(body).byteLength, updatedAt: new Date().toISOString()
+    };
+    await kv.put('sub:' + name, body, { metadata });
+    return c.json({ name, nodes: metadata.nodes, bytes: metadata.bytes, updatedAt: metadata.updatedAt });
+}
+
 kvRoute.get('/kv/fetch', async c => {
     const kv = authorize(c);
     const name = subscriptionName(c.req.query('name'));
     const source = c.req.query('url');
     if (!source || source.length > 16_384) throw new HTTPException(400, { message: '请提供有效的临时订阅链接。' });
-    const body = await fetchSubscription(source);
-    const details = subscriptionDetails(body);
-    const metadata: SubscriptionMetadata = {
-        ...details, bytes: encoder.encode(body).byteLength, updatedAt: new Date().toISOString()
-    };
-    await kv.put('subscription:' + name, body, { metadata });
-    return c.json({ name, nodes: metadata.nodes, bytes: metadata.bytes, updatedAt: metadata.updatedAt });
+    const { body, userinfo } = await fetchSubscription(source);
+    return saveSubscription(c, kv, name, body, userinfo);
+});
+
+// Manual upload: POST /kv/fetch?name=... with the unmodified YAML as the request body.
+kvRoute.post('/kv/fetch', async c => {
+    const kv = authorize(c);
+    const name = subscriptionName(c.req.query('name'));
+    return saveSubscription(c, kv, name, await readSubscriptionBody(c.req.raw.body));
+});
+
+async function readStoredSubscription(kv: KVNamespace, name: string) {
+    const current = await kv.getWithMetadata<SubscriptionMetadata>('sub:' + name);
+    return current.value !== null ? current : kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
+}
+
+kvRoute.get('/kv/list', async c => {
+    const kv = authorize(c);
+    const subscriptions = new Map<string, Record<string, unknown>>();
+    // Existing deployed snapshots used subscription:. New writes use sub:.
+    for (const prefix of ['sub:', 'subscription:']) {
+        let cursor: string | undefined;
+        do {
+            const page = await kv.list<SubscriptionMetadata>({ prefix, ...(cursor ? { cursor } : {}) });
+            for (const key of page.keys) {
+                const name = key.name.slice(prefix.length);
+                if (!/^[\p{L}\p{N}_-]{1,64}$/u.test(name) || subscriptions.has(name)) continue;
+                let metadata = key.metadata;
+                let bytes = metadata?.bytes;
+                let userinfo = metadata?.userinfo;
+                if (bytes === undefined || !userinfo) {
+                    const stored = await kv.getWithMetadata<SubscriptionMetadata>(key.name);
+                    if (stored.value === null) continue;
+                    metadata = stored.metadata ?? metadata;
+                    bytes = metadata?.bytes ?? encoder.encode(stored.value).byteLength;
+                    userinfo = metadata?.userinfo;
+                    if (!userinfo) {
+                        try { userinfo = subscriptionDetails(stored.value).userinfo; } catch { /* Legacy content may have no quota. */ }
+                    }
+                }
+                subscriptions.set(name, { name, bytes, updatedAt: metadata?.updatedAt ?? null,
+                    userinfo: userinfo ?? null, ...summarizeUserinfo(userinfo) });
+            }
+            cursor = page.list_complete ? undefined : page.cursor;
+        } while (cursor);
+    }
+    const items = [...subscriptions.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    return c.json({ subscriptions: items, count: items.length });
+});
+
+kvRoute.delete('/kv/sub/:name', async c => {
+    const kv = authorize(c);
+    const name = subscriptionName(c.req.param('name'));
+    // Deleting both prefixes also prevents an older snapshot reappearing.
+    await kv.delete('sub:' + name);
+    await kv.delete('subscription:' + name);
+    return c.json({ name, deleted: true });
 });
 
 kvRoute.get('/kv/sub/:name', async c => {
     const kv = authorize(c);
     const name = subscriptionName(c.req.param('name'));
-    const stored = await kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
+    const stored = await readStoredSubscription(kv, name);
     if (stored.value === null) throw new HTTPException(404, { message: '尚未固化这个订阅。' });
+    let userinfo = stored.metadata?.userinfo?.trim();
+    // Backwards compatibility for snapshots saved before userinfo was persisted.
+    if (!userinfo) {
+        try { userinfo = subscriptionDetails(stored.value).userinfo; } catch { /* Preserve legacy content as-is. */ }
+    }
+    if (userinfo) {
+        c.header('subscription-userinfo', userinfo);
+        c.header('Access-Control-Expose-Headers', 'subscription-userinfo');
+    }
     c.header('Content-Type', stored.metadata?.contentType ?? 'text/plain; charset=UTF-8');
     c.header('X-Content-Type-Options', 'nosniff');
     return c.body(stored.value);

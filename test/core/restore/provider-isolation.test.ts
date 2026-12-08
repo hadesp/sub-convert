@@ -184,7 +184,7 @@ describe('fixed subscription provider isolation', () => {
             const group = byName(result, aiGroups[i]);
             expect(group).toMatchObject({
                 type: 'fallback', interval: 300, url: 'https://gemini.google.com/',
-                'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE'
+                'expected-status': i < 4 ? '200/302' : 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE'
             });
             expect(group.filter).toBe(i === 4 ? countries[4][1] : '^(?!.*(?:' + countries[4][1] + '))(?=.*(?:' + countries[i][1] + ')).*$');
             expect(accepts(group, countries[i][0] + ' 专线 1x')).toBe(true);
@@ -274,8 +274,12 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(byName(result, '🌐 AI其他手动'), '🇼🇸 01')).toBe(false);
         expect(byName(result, '🚀 手动选择').proxies).toEqual([...normalChoices, '🛟 灾备节点', '🎯 全球直连']);
         for (const name of business) {
-            const expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...normalChoices]
+            let expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...normalChoices]
                 : ['🚀 手动选择', ...normalChoices, '🎯 全球直连'];
+            const lowFirst = ['📹 YouTube', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus', '🎥 HBO', '🎥 PrimeVideo', '🎥 AppleTV+', '🎥 Emby'];
+            const forceDirect = ['🐟 漏网之鱼', '⏬ PT站点', '💻 开发者服务', '🚀 GitHub', '📚 学术资源'];
+            const first = lowFirst.includes(name) ? '🐢 低倍率节点' : forceDirect.includes(name) ? '🎯 全球直连' : undefined;
+            if (first) expected = [first, ...expected.filter(option => option !== first)];
             expect(byName(result, name).proxies, name).toEqual(expected);
         }
         for (const name of ['🛑 广告过滤', '🍃 应用净化']) {

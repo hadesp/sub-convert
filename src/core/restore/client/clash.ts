@@ -57,7 +57,7 @@ function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: P
     }
     const replacements: ClashType['proxy-groups'] = aiRegionGroups.map(([name], index) => ({
         name, type: 'fallback', interval: 300, url: 'https://gemini.google.com/',
-        'expected-status': 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiFallbackProviders],
+        'expected-status': index < 4 ? '200/302' : 200, 'max-failed-times': 3, 'empty-fallback': 'COMPATIBLE', use: [...aiFallbackProviders],
         filter: index === 4 ? hongKongFilter : '^(?!.*(?:' + hongKongFilter + '))(?=.*(?:' + regionFilters[index] + ')).*$',
         'exclude-filter': aiRegionExcludePattern
     }));

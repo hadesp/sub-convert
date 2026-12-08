@@ -6,8 +6,8 @@
     "compatibility_flags": ["nodejs_compat"],
     "kv_namespaces": [
         {
-            "binding": "SUBSCRIPTION_KV",
-            "id": "f76d70ecd8534e01afeadac2b2c2125b"
+            "binding": "SUB_KV",
+            "id": "39e92d307b574ebcbe971e21bfd48f07"
         }
     ],
     "observability": {
