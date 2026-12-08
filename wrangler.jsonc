@@ -1,9 +1,11 @@
 {
     "$schema": "node_modules/wrangler/config-schema.json",
-    "name": "hadesp-sub-convert",
+    "name": "site-blog-hub",
     "main": "src/adapters/cloudflare.ts",
     "compatibility_date": "2023-05-18",
     "compatibility_flags": ["nodejs_compat"],
+    "workers_dev": true,
+    "routes": [{ "pattern": "blog.52052009.xyz", "custom_domain": true }],
     "kv_namespaces": [
         {
             "binding": "SUB_KV",

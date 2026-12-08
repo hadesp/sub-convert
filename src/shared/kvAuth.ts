@@ -3,7 +3,7 @@ import type { AppBindings, AppEnv } from '../bindings';
 import { HTTPException } from 'hono/http-exception';
 import { safeEqualString } from './adminKey';
 
-const cookieName = 'kv_session';
+const cookieName = 'site_session';
 const lifetime = 7 * 24 * 60 * 60;
 const encoder = new TextEncoder();
 
@@ -17,7 +17,7 @@ export function privateKvHeaders(c: Context<AppBindings>): void {
 }
 
 export function providedKey(c: Context<AppBindings>): string {
-    return c.req.query('key') ?? c.req.header('X-Key') ?? c.req.header('Authorization')?.replace(/^Bearer /, '') ?? '';
+    return c.req.query('v') ?? c.req.query('key') ?? c.req.header('X-Key') ?? c.req.header('Authorization')?.replace(/^Bearer /, '') ?? '';
 }
 
 export function matchesKey(provided: string, expected?: string): boolean {
@@ -60,11 +60,11 @@ export async function setAdminSession(c: Context<AppBindings>, master: string): 
     const signature = encode(new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(master), encoder.encode('v1.' + payload))));
     c.header('Set-Cookie', cookieName + '=v1.' + payload + '.' + signature
         + '; Max-Age=' + lifetime + '; Expires=' + new Date((now + lifetime) * 1000).toUTCString()
-        + '; HttpOnly; Secure; SameSite=Strict; Path=/kv');
+        + '; HttpOnly; Secure; SameSite=Strict; Path=/portal-9x');
 }
 
 export function clearAdminSession(c: Context<AppBindings>): void {
-    c.header('Set-Cookie', cookieName + '=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/kv');
+    c.header('Set-Cookie', cookieName + '=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/portal-9x');
 }
 
 export function sameOrigin(c: Context<AppBindings>): void {

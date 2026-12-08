@@ -7,6 +7,7 @@ import { loggerMiddleware } from './middleware/logger';
 import { repoMiddleware } from './middleware/repo';
 import { registerRoutes } from './routes';
 import { aiRuleResponse } from './core/ai-rules';
+import { emptySite404 } from './shared/notFound';
 
 export interface CreateAppOptions {
     repo: IUrlRepository | null;
@@ -25,7 +26,7 @@ export function createApp(options: CreateAppOptions): Hono<AppBindings> {
 
     app.onError(errorHandler);
 
-    app.notFound(c => c.json({ error: 'Not Found' }, 404));
+    app.notFound(emptySite404);
 
     app.get('/rules/ai/:file', c => aiRuleResponse(c.req.param('file'), new URL(c.req.url).origin));
     registerRoutes(app);

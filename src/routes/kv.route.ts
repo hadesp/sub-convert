@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { AppBindings } from '../bindings';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { emptySite404 } from '../shared/notFound';
 import { JSON_SCHEMA, load } from 'js-yaml';
 import { base64Decode } from 'cloudflare-tools';
 import { authorizeAdmin, clearAdminSession, getMasterKey, matchesKey, privateKvHeaders, providedKey,
@@ -31,7 +32,7 @@ async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknow
     throw new HTTPException(400, { message: '请求需为 JSON 对象。' });
 }
 
-kvRoute.post('/kv/login', async c => {
+kvRoute.post('/portal-9x/login', async c => {
     privateKvHeaders(c); sameOrigin(c);
     const master = await getMasterKey(c.env);
     if (!c.env.SUB_KV || !master) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
@@ -41,12 +42,12 @@ kvRoute.post('/kv/login', async c => {
     return c.json({ ok: true });
 });
 
-kvRoute.post('/kv/logout', c => {
+kvRoute.post('/portal-9x/logout', c => {
     privateKvHeaders(c); sameOrigin(c); clearAdminSession(c);
     return c.json({ ok: true });
 });
 
-kvRoute.post('/kv/password', async c => {
+kvRoute.post('/portal-9x/password', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
     const data = await jsonInput(c);
     if (typeof data.oldPassword !== 'string' || !matchesKey(data.oldPassword, masterKey)) throw new HTTPException(401, { message: '当前主密码错误。' });
@@ -173,7 +174,7 @@ async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: 
         subKey: subKey ?? null, accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 }
 
-kvRoute.get('/kv/fetch', async c => {
+kvRoute.get('/portal-9x/fetch', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.query('name'));
     const source = c.req.query('url');
@@ -183,7 +184,7 @@ kvRoute.get('/kv/fetch', async c => {
 });
 
 // Manual upload: POST /kv/fetch?name=... with the unmodified YAML as the request body.
-kvRoute.post('/kv/fetch', async c => {
+kvRoute.post('/portal-9x/fetch', async c => {
     const { kv } = await authorizeAdmin(c);
     if (c.req.header('Content-Type')?.includes('application/json')) {
         const data = await jsonInput(c);
@@ -201,7 +202,7 @@ async function readStoredSubscription(kv: KVNamespace, name: string) {
     return current.value !== null ? current : kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
 }
 
-kvRoute.get('/kv/list', async c => {
+kvRoute.get('/portal-9x/list', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
     const subscriptions = new Map<string, Record<string, unknown>>();
     // Existing deployed snapshots used subscription:. New writes use sub:.
@@ -236,7 +237,7 @@ kvRoute.get('/kv/list', async c => {
     return c.json({ subscriptions: items, count: items.length });
 });
 
-kvRoute.delete('/kv/sub/:name', async c => {
+kvRoute.delete('/portal-9x/sub/:name', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     // Deleting both prefixes also prevents an older snapshot reappearing.
@@ -245,7 +246,7 @@ kvRoute.delete('/kv/sub/:name', async c => {
     return c.json({ name, deleted: true });
 });
 
-kvRoute.post('/kv/sub/:name/password', async c => {
+kvRoute.post('/portal-9x/sub/:name/password', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     const data = await jsonInput(c);
@@ -257,12 +258,12 @@ kvRoute.post('/kv/sub/:name/password', async c => {
     return c.json({ name, subKey, accessKey: subKey });
 });
 
-kvRoute.get('/kv/sub/:name', async c => {
+async function serveSubscription(c: Context<AppBindings>, rawName: string) {
     privateKvHeaders(c);
     const kv = c.env.SUB_KV;
     const masterKey = await getMasterKey(c.env);
     if (!kv || !masterKey) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
-    const name = subscriptionName(c.req.param('name'));
+    const name = subscriptionName(rawName);
     const stored = await readStoredSubscription(kv, name);
     const key = providedKey(c);
     const allowed = matchesKey(key, masterKey) || (stored.metadata?.subKey
@@ -280,4 +281,10 @@ kvRoute.get('/kv/sub/:name', async c => {
     c.header('Content-Type', stored.metadata?.contentType ?? 'text/plain; charset=UTF-8');
     c.header('X-Content-Type-Options', 'nosniff');
     return c.body(stored.value);
+}
+
+kvRoute.get('/kv/sub/:name', c => serveSubscription(c, c.req.param('name')));
+kvRoute.get('/assets/:file', c => {
+    const file = c.req.param('file');
+    return file.endsWith('.js') ? serveSubscription(c, file.slice(0, -3)) : emptySite404(c);
 });
