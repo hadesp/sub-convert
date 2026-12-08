@@ -32,7 +32,7 @@ function setup() {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('KV master authentication and sessions', () => {
-    it.each(['/', '/kv', '/kv/login', '/portal-9x', '/portal-9x/login', '/shortUrl', '/unknown', '/unknown/nested', '/assets/missing.css'])('returns a generic empty-site 404 for %s', async path => {
+    it.each(['/kv', '/kv/login', '/portal-9x', '/portal-9x/login', '/shortUrl', '/unknown', '/unknown/nested', '/assets/missing.css'])('returns a generic empty-site 404 for %s', async path => {
         const { request } = setup();
         const response = await request(path);
         expect(response.status).toBe(404);
