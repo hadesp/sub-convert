@@ -128,7 +128,11 @@ describe('KV subscription routes', () => {
             const response = await app.fetch(new Request('https://worker.example/kv/sub/sanyuan?key=' + key, { method }), env);
             expect(response.status).toBe(200);
             expect(response.headers.get('subscription-userinfo')).toBe(upstreamUserinfo);
-            expect(response.headers.get('Access-Control-Expose-Headers')).toContain('subscription-userinfo');
+            expect(response.headers.has('Access-Control-Expose-Headers')).toBe(false);
+            // OpenClash stops at the first header line containing this substring.
+            const matchingLines = [...response.headers].map(([name, value]) => name + ': ' + value)
+                .filter(line => /subscription-userinfo/i.test(line));
+            expect(matchingLines).toEqual(['subscription-userinfo: ' + upstreamUserinfo]);
             expect(response.headers.get('Cache-Control')).toBe('no-store');
             expect(await response.text()).toBe(method === 'HEAD' ? '' : infoYaml);
         }

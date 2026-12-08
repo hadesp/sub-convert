@@ -218,7 +218,6 @@ kvRoute.get('/kv/sub/:name', async c => {
     }
     if (userinfo) {
         c.header('subscription-userinfo', userinfo);
-        c.header('Access-Control-Expose-Headers', 'subscription-userinfo');
     }
     c.header('Content-Type', stored.metadata?.contentType ?? 'text/plain; charset=UTF-8');
     c.header('X-Content-Type-Options', 'nosniff');
