@@ -60,11 +60,11 @@ export async function setAdminSession(c: Context<AppBindings>, master: string): 
     const signature = encode(new Uint8Array(await crypto.subtle.sign('HMAC', await signingKey(master), encoder.encode('v1.' + payload))));
     c.header('Set-Cookie', cookieName + '=v1.' + payload + '.' + signature
         + '; Max-Age=' + lifetime + '; Expires=' + new Date((now + lifetime) * 1000).toUTCString()
-        + '; HttpOnly; Secure; SameSite=Strict; Path=/portal-9x');
+        + '; HttpOnly; Secure; SameSite=Strict; Path=/desk');
 }
 
 export function clearAdminSession(c: Context<AppBindings>): void {
-    c.header('Set-Cookie', cookieName + '=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/portal-9x');
+    c.header('Set-Cookie', cookieName + '=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/desk');
 }
 
 export function sameOrigin(c: Context<AppBindings>): void {

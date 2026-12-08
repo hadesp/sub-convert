@@ -25,7 +25,7 @@ function environment() {
 }
 
 function fetchRequest(url = source, providedKey = key) {
-    return new Request('https://worker.example/portal-9x/fetch?' + new URLSearchParams({ name: 'sanyuan', url }), {
+    return new Request('https://worker.example/desk/fetch?' + new URLSearchParams({ name: 'sanyuan', url }), {
         headers: { Authorization: 'Bearer ' + providedKey }
     });
 }
@@ -34,7 +34,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('KV subscription routes', () => {
     it('serves only the login page before authentication and has no external resources', async () => {
-        const response = await app.fetch(new Request('https://worker.example/portal-9x'), {} as Env);
+        const response = await app.fetch(new Request('https://worker.example/desk'), {} as Env);
         expect(response.status).toBe(200);
         expect(response.headers.get('Content-Type')).toContain('text/html');
         expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -154,7 +154,7 @@ describe('KV subscription routes', () => {
         const { env, records, put } = environment();
         const fetch = vi.fn();
         vi.stubGlobal('fetch', fetch);
-        const request = (providedKey: string, body = infoYaml) => new Request('https://worker.example/portal-9x/fetch?name=sanyuan', {
+        const request = (providedKey: string, body = infoYaml) => new Request('https://worker.example/desk/fetch?name=sanyuan', {
             method: 'POST', headers: { Authorization: 'Bearer ' + providedKey, 'Content-Type': 'application/yaml' }, body
         });
         expect((await app.fetch(request('wrong'), env)).status).toBe(401);
@@ -207,8 +207,8 @@ describe('KV subscription routes', () => {
         records.set('subscription:sanyuan', { value: yaml, metadata: { ...metadata, bytes: 999 } });
         records.set('subscription:legacy', { value: infoYaml, metadata: { bytes: 1024 } });
         records.set('other:ignored', { value: yaml, metadata });
-        expect((await app.fetch(new Request('https://worker.example/portal-9x/list?key=wrong'), env)).status).toBe(401);
-        const response = await app.fetch(new Request('https://worker.example/portal-9x/list?key=' + key), env);
+        expect((await app.fetch(new Request('https://worker.example/desk/list?key=wrong'), env)).status).toBe(401);
+        const response = await app.fetch(new Request('https://worker.example/desk/list?key=' + key), env);
         expect(response.status).toBe(200);
         expect(response.headers.get('Cache-Control')).toBe('no-store');
         const result = await response.json() as any;
@@ -223,7 +223,7 @@ describe('KV subscription routes', () => {
         const list = vi.mocked(env.SUB_KV!.list);
         list.mockResolvedValueOnce({ keys: [], list_complete: false, cursor: 'next' } as any)
             .mockResolvedValueOnce({ keys: [{ name: 'sub:last', metadata: { bytes: 1, userinfo: 'total=100' } }], list_complete: true } as any);
-        const response = await app.fetch(new Request('https://worker.example/portal-9x/list?key=' + key), env);
+        const response = await app.fetch(new Request('https://worker.example/desk/list?key=' + key), env);
         expect((await response.json() as any).count).toBe(1);
         expect(list).toHaveBeenCalledWith({ prefix: 'sub:', cursor: 'next' });
     });
@@ -231,9 +231,9 @@ describe('KV subscription routes', () => {
     it('requires authentication for deletion and removes both keys without affecting other subscriptions', async () => {
         const { env, records } = environment();
         for (const name of ['sub:sanyuan', 'subscription:sanyuan', 'sub:keep']) records.set(name, { value: infoYaml, metadata: {} });
-        expect((await app.fetch(new Request('https://worker.example/portal-9x/sub/sanyuan', { method: 'DELETE' }), env)).status).toBe(401);
+        expect((await app.fetch(new Request('https://worker.example/desk/sub/sanyuan', { method: 'DELETE' }), env)).status).toBe(401);
         expect(records.size).toBe(3);
-        const response = await app.fetch(new Request('https://worker.example/portal-9x/sub/sanyuan?key=' + key, { method: 'DELETE' }), env);
+        const response = await app.fetch(new Request('https://worker.example/desk/sub/sanyuan?key=' + key, { method: 'DELETE' }), env);
         expect(await response.json()).toEqual({ name: 'sanyuan', deleted: true });
         expect([...records.keys()]).toEqual(['sub:keep']);
         expect((await app.fetch(new Request('https://worker.example/kv/sub/sanyuan?key=' + key), env)).status).toBe(404);

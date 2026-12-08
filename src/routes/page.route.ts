@@ -5,7 +5,7 @@ import { hasAdminSession } from '../shared/kvAuth';
 
 export const pageRoute = new Hono<AppBindings>();
 
-pageRoute.get('/portal-9x', async c => c.html(await hasAdminSession(c) ? kvPage : kvLoginPage, 200, {
+pageRoute.get('/desk', async c => c.html(await hasAdminSession(c) ? kvPage : kvLoginPage, 200, {
     'Cache-Control': 'no-store',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',

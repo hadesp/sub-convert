@@ -32,7 +32,7 @@ async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknow
     throw new HTTPException(400, { message: '请求需为 JSON 对象。' });
 }
 
-kvRoute.post('/portal-9x/login', async c => {
+kvRoute.post('/desk/login', async c => {
     privateKvHeaders(c); sameOrigin(c);
     const master = await getMasterKey(c.env);
     if (!c.env.SUB_KV || !master) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
@@ -42,12 +42,12 @@ kvRoute.post('/portal-9x/login', async c => {
     return c.json({ ok: true });
 });
 
-kvRoute.post('/portal-9x/logout', c => {
+kvRoute.post('/desk/logout', c => {
     privateKvHeaders(c); sameOrigin(c); clearAdminSession(c);
     return c.json({ ok: true });
 });
 
-kvRoute.post('/portal-9x/password', async c => {
+kvRoute.post('/desk/password', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
     const data = await jsonInput(c);
     if (typeof data.oldPassword !== 'string' || !matchesKey(data.oldPassword, masterKey)) throw new HTTPException(401, { message: '当前主密码错误。' });
@@ -174,7 +174,7 @@ async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: 
         subKey: subKey ?? null, accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 }
 
-kvRoute.get('/portal-9x/fetch', async c => {
+kvRoute.get('/desk/fetch', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.query('name'));
     const source = c.req.query('url');
@@ -184,7 +184,7 @@ kvRoute.get('/portal-9x/fetch', async c => {
 });
 
 // Manual upload: POST /kv/fetch?name=... with the unmodified YAML as the request body.
-kvRoute.post('/portal-9x/fetch', async c => {
+kvRoute.post('/desk/fetch', async c => {
     const { kv } = await authorizeAdmin(c);
     if (c.req.header('Content-Type')?.includes('application/json')) {
         const data = await jsonInput(c);
@@ -202,7 +202,7 @@ async function readStoredSubscription(kv: KVNamespace, name: string) {
     return current.value !== null ? current : kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
 }
 
-kvRoute.get('/portal-9x/list', async c => {
+kvRoute.get('/desk/list', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
     const subscriptions = new Map<string, Record<string, unknown>>();
     // Existing deployed snapshots used subscription:. New writes use sub:.
@@ -237,7 +237,7 @@ kvRoute.get('/portal-9x/list', async c => {
     return c.json({ subscriptions: items, count: items.length });
 });
 
-kvRoute.delete('/portal-9x/sub/:name', async c => {
+kvRoute.delete('/desk/sub/:name', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     // Deleting both prefixes also prevents an older snapshot reappearing.
@@ -246,7 +246,7 @@ kvRoute.delete('/portal-9x/sub/:name', async c => {
     return c.json({ name, deleted: true });
 });
 
-kvRoute.post('/portal-9x/sub/:name/password', async c => {
+kvRoute.post('/desk/sub/:name/password', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     const data = await jsonInput(c);
