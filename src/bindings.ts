@@ -17,6 +17,8 @@ export interface AppEnv {
     SHORT_URL_ENABLED?: boolean;
     /** 短链管理页访问密钥；未配置时禁止进入管理页 */
     SHORT_URL_KEY?: string;
+    ADMIN_KEY?: string;
+    SUBSCRIPTION_KV?: KVNamespace;
 }
 
 /** Hono Context Variables，用于跨中间件传递依赖 */

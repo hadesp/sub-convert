@@ -4,6 +4,12 @@
     "main": "src/adapters/cloudflare.ts",
     "compatibility_date": "2023-05-18",
     "compatibility_flags": ["nodejs_compat"],
+    "kv_namespaces": [
+        {
+            "binding": "SUBSCRIPTION_KV",
+            "id": "f76d70ecd8534e01afeadac2b2c2125b"
+        }
+    ],
     "observability": {
         "enabled": false
     }
