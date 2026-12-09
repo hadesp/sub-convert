@@ -51,16 +51,21 @@ export function compileLocalIni(ini: string): ClashType {
                     rules.push(fields.join(','));
                 }
             } else {
-                const url = sourceUrl(value.replace(/^(?:clash-domain|clash-ipcidr|clash-classic|surge|quanx):/i, '')).href;
+                const source = value.replace(/^(?:clash-domain|clash-ipcidr|clash-classic|surge|quanx):/i, '');
+                const intervalSuffix = /,(\d+)$/.exec(source);
+                const withoutInterval = intervalSuffix ? source.slice(0, intervalSuffix.index) : source;
+                const mrs = URL.parse(withoutInterval)?.pathname.toLowerCase().endsWith('.mrs');
+                const url = sourceUrl(mrs ? withoutInterval : source).href;
                 let id = ruleIds.get(url);
                 if (!id) {
                     id = 'ini-rule-' + (ruleIds.size + 1);
                     ruleIds.set(url, id);
                     const path = new URL(url).pathname.toLowerCase();
                     providers[id] = {
-                        type: 'http', behavior: path.endsWith('.list') ? 'classical' : /^clash-domain:/i.test(value) ? 'domain' : /^clash-ipcidr:/i.test(value) ? 'ipcidr' : 'classical',
-                        format: /\.ya?ml$/.test(path) ? 'yaml' : /\.mrs$/.test(path) ? 'mrs' : 'text',
-                        url, interval: 86400, path: './ruleset/' + id + (/\.ya?ml$/.test(path) ? '.yaml' : /\.mrs$/.test(path) ? '.mrs' : '.list')
+                        type: 'http', behavior: mrs ? 'domain' : path.endsWith('.list') ? 'classical' : /^clash-domain:/i.test(value) ? 'domain' : /^clash-ipcidr:/i.test(value) ? 'ipcidr' : 'classical',
+                        format: mrs ? 'mrs' : /\.ya?ml$/.test(path) ? 'yaml' : 'text',
+                        url, interval: mrs && intervalSuffix ? Number(intervalSuffix[1]) : 86400,
+                        path: './ruleset/' + id + (mrs ? '.mrs' : /\.ya?ml$/.test(path) ? '.yaml' : '.list')
                     };
                 }
                 rules.push('RULE-SET,' + id + ',' + target);

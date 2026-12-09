@@ -125,7 +125,7 @@ export class Confuse {
         await this.parser.parse(vps, sources);
         if (this.policy?.localIni) {
             const ini = this.policy.localIni;
-            const key = await publicCacheKey(requestUrl.origin, 'local-ini', ini);
+            const key = await publicCacheKey(requestUrl.origin, 'local-ini-v2', ini);
             this.effectiveDigest = await templateDigest(ini);
             const previous = await readPublicBase(key);
             this.cacheStatus = previous ? 'HIT' : 'MISS';
