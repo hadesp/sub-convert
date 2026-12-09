@@ -97,7 +97,7 @@ export class Parser extends Convert {
                         throw new SubscriptionDownloadError('INVALID_SUBSCRIPTION_URL');
                     }
                     if (this.nativeYaml) {
-                        this.directProviders.push({ name: '订阅 ' + source, url: input, interval: entry?.interval, headers: entry?.headers });
+                        this.directProviders.push({ name: entry?.name ?? '订阅 ' + source, url: input, interval: entry?.interval, headers: entry?.headers, profileCode: entry?.profileCode, sanitizeNodes: entry?.sanitizeNodes });
                         continue;
                     }
                     await this.parseContent(await downloadSubscription(input), source, ids);

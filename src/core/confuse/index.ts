@@ -5,6 +5,7 @@ import { AI_MANUAL_GROUP, DEFAULT_CONFIG, HIGH_QUALITY_GROUP } from '../../confi
 import { getMasterKey, headerKey, matchesKey } from '../../shared/kvAuth';
 import { Parser } from '../parser';
 import { downloadSubscription, type SubscriptionSource } from '../parser/subscription';
+import { compileLocalIni } from '../../services/desk-templates';
 import { ClashClient } from './client/clash';
 import { SingboxClient } from './client/singbox';
 import { V2RayClient } from './client/v2ray';
@@ -85,7 +86,8 @@ export class Confuse {
     private singboxClient: SingboxClient = new SingboxClient();
     private v2rayClient: V2RayClient = new V2RayClient();
 
-    constructor(private readonly env: Env, private readonly defer?: (promise: Promise<void>) => void) {
+    constructor(private readonly env: Env, private readonly defer?: (promise: Promise<void>) => void,
+        private readonly policy?: { allowColdWrite?: boolean; localIni?: string }) {
         this.chunkCount = Number(env.CHUNK_COUNT ?? DEFAULT_CONFIG.CHUNK_COUNT);
         this.backend = env.BACKEND ?? DEFAULT_CONFIG.BACKEND;
         this.remoteConfig = env.REMOTE_CONFIG || DEFAULT_CONFIG.REMOTE_CONFIG;
@@ -121,6 +123,17 @@ export class Confuse {
         this.parser.providerUserAgent = request.headers.get('User-Agent');
 
         await this.parser.parse(vps, sources);
+        if (this.policy?.localIni) {
+            const ini = this.policy.localIni;
+            const key = await publicCacheKey(requestUrl.origin, 'local-ini', ini);
+            this.effectiveDigest = await templateDigest(ini);
+            const previous = await readPublicBase(key);
+            this.cacheStatus = previous ? 'HIT' : 'MISS';
+            this.fallbackConfig = previous?.config ?? compileLocalIni(ini);
+            if (!previous) await writePublicBase(key, { config: this.fallbackConfig, ini });
+            this.applyGroupFilters(ini);
+            return;
+        }
 
         let backendTemplate: string | undefined;
         if (this.parser.directProviders.length) {
@@ -266,7 +279,7 @@ export class Confuse {
                         writePublicBase(this.baseCacheKey, base),
                         this.templateCacheKey && writePublicCache(this.templateCacheKey, this.currentIni)
                     ]);
-                    if (this.env.SUB_KV) {
+                    if (this.env.SUB_KV && (this.policy?.allowColdWrite || this.forcedRefresh)) {
                         const persist = writeColdBase(this.env.SUB_KV, this.baseCacheKey, base, this.effectiveDigest!);
                         if (this.defer) this.defer(persist);
                         else await persist;

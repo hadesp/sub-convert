@@ -12,12 +12,13 @@ it('logs a bounded error summary without request queries or subscription credent
             throw error;
         });
         const params = new URLSearchParams({ url: 'https://private.example/path?id=hide-me', key: 'secret-test-key' });
-        const response = await app.request('/sub?' + params);
+        const response = await app.request('/sub?' + params, { headers: { 'X-Age-Public-Key': 'age-secret-from-header' } });
         expect(response.status).toBe(500);
         const [, logged] = logger.mock.calls[0];
-        expect(logged).toMatchObject({ method: 'GET', path: '/sub', name: 'TypeError', message: expect.stringContaining('Download failed') });
-        expect(logged.stack.length).toBeLessThanOrEqual(2048);
-        expect(JSON.stringify(logged)).not.toMatch(/private\.example|hide-me|secret-test-key/);
+        expect(logged).toMatchObject({ method: 'GET', path: '/sub', name: 'TypeError', status: 500 });
+        expect(logged).not.toHaveProperty('stack');
+        expect(logged).not.toHaveProperty('message');
+        expect(JSON.stringify(logged)).not.toMatch(/private\.example|hide-me|secret-test-key|age-secret-from-header/);
     } finally {
         logger.mockRestore();
     }

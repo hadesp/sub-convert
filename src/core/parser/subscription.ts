@@ -10,6 +10,9 @@ export interface SourceProvider {
 export interface SubscriptionSource {
     url: string;
     slot: number;
+    name?: string;
+    profileCode?: string;
+    sanitizeNodes?: boolean;
     interval?: number;
     headers?: Record<string, string[]>;
 }
@@ -40,7 +43,7 @@ export function subscriptionRegex(value: string | null): RegExp | null {
 
 type SubscriptionRequestInit = RequestInit & { cache?: 'no-store' };
 
-export async function fetchSubscriptionResponse(url: string | URL, init: SubscriptionRequestInit = {}): Promise<Response> {
+export async function fetchSubscriptionResponse(url: string | URL, init: SubscriptionRequestInit = {}, redirectLimit = 4): Promise<Response> {
     let target = sourceUrl(url);
     let headers = init.headers;
     for (let redirects = 0; ; redirects++) {
@@ -48,7 +51,7 @@ export async function fetchSubscriptionResponse(url: string | URL, init: Subscri
         const location = response.headers.get('location');
         if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
         await response.body?.cancel();
-        if (redirects >= 4) throw new SubscriptionDownloadError('UPSTREAM_REDIRECT_LIMIT');
+        if (redirects >= redirectLimit) throw new SubscriptionDownloadError('UPSTREAM_REDIRECT_LIMIT');
         const destination = URL.parse(location, target.href);
         if (!destination) throw new SubscriptionDownloadError('UPSTREAM_INVALID_REDIRECT');
         const validated = sourceUrl(destination);

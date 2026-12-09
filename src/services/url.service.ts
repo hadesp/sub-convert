@@ -1,11 +1,14 @@
 import type { IUrlRepository } from '../db/types';
 import type { ShortUrl } from '../types';
+import { armorYaml } from '../shared/age';
 import { dump } from 'js-yaml';
 import { DEFAULT_CONFIG } from '../config';
 import { Confuse } from '../core/confuse';
 import { Restore } from '../core/restore';
 import { optimizeClashOutput } from '../core/restore/optimize-output';
 import type { SubscriptionSource } from '../core/parser/subscription';
+
+export interface SubOutputPolicy { allowColdWrite?: boolean; localIni?: string; rules?: string[]; recipient?: string }
 
 export interface SubPayload {
     body: string;
@@ -17,7 +20,7 @@ export interface SubPayload {
 export class UrlService {
     constructor(private readonly repo: IUrlRepository | null) {}
 
-    async toSub(request: Request, env: Env, convertType: string, sources?: readonly SubscriptionSource[], defer?: (promise: Promise<void>) => void): Promise<SubPayload> {
+    async toSub(request: Request, env: Env, convertType: string, sources?: readonly SubscriptionSource[], defer?: (promise: Promise<void>) => void, policy?: SubOutputPolicy): Promise<SubPayload> {
         if (['clash', 'clashr'].includes(convertType)) {
             const url = new URL(request.url);
             if (!url.searchParams.has('expand')) {
@@ -25,7 +28,7 @@ export class UrlService {
                 request = new Request(url, request);
             }
         }
-        const confuse = new Confuse(env, defer);
+        const confuse = new Confuse(env, defer, policy);
         await confuse.setSubUrls(request, sources);
 
         const restore = new Restore(confuse);
@@ -33,9 +36,11 @@ export class UrlService {
         if (['clash', 'clashr'].includes(convertType)) {
             const originConfig = await restore.getClashConfig();
             optimizeClashOutput(originConfig);
+            if (policy?.rules?.length) originConfig.rules = [...policy.rules, ...(originConfig.rules ?? [])];
+            const yaml = dump(originConfig, { indent: 2, lineWidth: 200 });
             return {
-                body: dump(originConfig, { indent: 2, lineWidth: 200 }),
-                contentType: 'text/yaml; charset=UTF-8',
+                body: policy?.recipient ? await armorYaml(yaml, policy.recipient) : yaml,
+                contentType: policy?.recipient ? 'text/plain; charset=UTF-8' : 'text/yaml; charset=UTF-8',
                 warnings: confuse.warnings, template: confuse.templateStatus
             };
         }

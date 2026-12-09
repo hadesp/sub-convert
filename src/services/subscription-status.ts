@@ -9,6 +9,8 @@ import { listProfiles, statusPrefix, type ProfileSlot } from './subscription-pro
 type Health = 'HEALTHY' | 'WARNING' | 'INVALID';
 type AlertState = Exclude<Health, 'HEALTHY'>;
 interface Notice { state: AlertState; sentAt: number }
+import { readStatusMap, scheduledLibrary, statusMapKey, type StatusMap } from './subscription-library';
+
 const day = 86_400_000;
 const cooldown = 3 * day;
 const concurrency = 4;
@@ -70,10 +72,16 @@ function alertLabel(name: string) {
         .replace(/(?:[?&]|\b)(?:token|key|password|auth|x-key)=\S+/gi, '[凭据]').slice(0, 80);
 }
 
+function fromMap(map: StatusMap, id: string): StoredStatus[] | undefined {
+    const value = map.profiles && Object.hasOwn(map.profiles, id) ? map.profiles[id] : undefined;
+    return Array.isArray(value) ? value : undefined;
+}
+
 export async function readStatusDashboard(kv: KVNamespace, live?: ReadonlyMap<string, StoredStatus[]>) {
-    const active = (await listProfiles(kv)).filter(profile => profile.enabled);
+    const [profiles, map] = await Promise.all([listProfiles(kv), readStatusMap(kv)]);
+    const active = profiles.filter(profile => profile.enabled);
     const entries = await Promise.all(active.map(async profile => {
-        const stored = live?.get(profile.id) ?? await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
+        const stored = live?.get(profile.id) ?? fromMap(map, profile.id) ?? await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
         const statuses = new Map(stored?.map(status => [status.id, status]) ?? []);
         const slots = await Promise.all(profile.slots.map(async (slot, index) => {
             const status = slot.enabled ? statuses.get(slot.id) : undefined;
@@ -90,14 +98,14 @@ export async function readStatusDashboard(kv: KVNamespace, live?: ReadonlyMap<st
     })) };
 }
 
-export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Date.now(), profileId?: string) {
+export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Date.now(), profileId?: string, options?: { remote?: boolean; map?: StatusMap }) {
     const kv = env.SUB_KV;
     if (!kv) return new Map<string, StoredStatus[]>();
-    const [allProfiles, config] = await Promise.all([listProfiles(kv), readAlertConfig(kv)]);
+    const [allProfiles, config, map] = await Promise.all([listProfiles(kv), readAlertConfig(kv), options?.map ?? readStatusMap(kv)]);
     const profiles = allProfiles.filter(profile => profile.enabled && (!profileId || profile.id === profileId));
     const tasks = new Map<string, ProfileSlot>();
     for (const profile of profiles) {
-        for (const slot of profile.slots) if (slot.enabled) tasks.set(slotSource(slot), slot);
+        for (const slot of profile.slots) if (slot.enabled && (options?.remote !== false || slot.mode === 'once')) tasks.set(slotSource(slot), slot);
     }
     const unique = Array.from(tasks);
     const results = new Map<string, { probe: Probe; hash: string }>();
@@ -109,11 +117,12 @@ export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Da
     }
     const pending: { status: StoredStatus; state: AlertState; line: string }[] = [];
     const records = await Promise.all(profiles.map(async profile => {
-        const before = await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
+        const before = fromMap(map, profile.id) ?? await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
         const previous = new Map(before?.map(status => [status.id, status]) ?? []);
         const statuses = profile.slots.filter(slot => slot.enabled).map(slot => {
-            const result = results.get(slotSource(slot))!;
+            const result = results.get(slotSource(slot));
             const old = previous.get(slot.id);
+            if (!result) return old;
             const state = result.probe.state;
             const alert = state !== 'HEALTHY' && old?.fingerprint === result.hash ? old.alert : undefined;
             const status: StoredStatus = { ...result.probe, id: slot.id, fingerprint: result.hash, alert };
@@ -122,7 +131,7 @@ export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Da
             }
             return status;
         });
-        return { id: profile.id, statuses };
+        return { id: profile.id, statuses: statuses.filter(status => status !== undefined) };
     }));
 
     if (notify && config.enabled && pending.length) {
@@ -137,6 +146,15 @@ export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Da
             for (const item of pending) item.status.alert = { state: item.state, sentAt: now };
         }
     }
-    await Promise.all(records.map(record => kv.put(statusPrefix + record.id, JSON.stringify(record.statuses))));
+    const activeIds = new Set(allProfiles.map(profile => profile.id));
+    const existing = Object.fromEntries(Object.entries(map.profiles ?? {}).filter(([id]) => activeIds.has(id)));
+    const profilesMap = { ...existing, ...Object.fromEntries(records.map(record => [record.id, record.statuses])) };
+    await kv.put(statusMapKey, JSON.stringify({ ...map, profiles: profilesMap }));
     return new Map(records.map(record => [record.id, record.statuses]));
+}
+
+export async function runScheduledSubscriptionChecks(env: AppEnv) {
+    if (!env.SUB_KV) return;
+    const map = await scheduledLibrary(env.SUB_KV);
+    await runSubscriptionChecks(env, true, Date.now(), undefined, { remote: false, map });
 }

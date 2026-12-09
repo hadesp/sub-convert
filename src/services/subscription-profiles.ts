@@ -1,11 +1,11 @@
 import { HTTPException } from 'hono/http-exception';
-import type { SubscriptionSource } from '../core/parser/subscription';
-import { matchesKey, randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
+import { randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
 import { sourceUrl } from '../shared/sourceUrl';
-import { subscriptionName, type SubscriptionMetadata } from './hosted-subscriptions';
+import { subscriptionName } from './hosted-subscriptions';
+import { authHeaderName, isIndependentKey, optionalRecipient } from './desk-security';
 
-const prefix = 'profile:';
-const keyPrefix = 'sys:profile-key:';
+export const profilePrefix = 'profile:';
+export const keyPrefix = 'sys:profile-key:';
 export const statusPrefix = 'sub-status:';
 
 interface Slot {
@@ -19,6 +19,14 @@ export interface SubscriptionProfile {
     name: string;
     enabled: boolean;
     headerAuthOnly: boolean;
+    headerAuthEnabled?: boolean;
+    authHeaderName?: string;
+    allowQueryAuth?: boolean;
+    uaAuthEnabled?: boolean;
+    uaSecret?: string;
+    sanitizeNodes?: boolean;
+    ageMode?: 'off' | 'top' | 'providers' | 'both';
+    agePublicKey?: string;
     slots: ProfileSlot[];
     options: Record<string, string>;
 }
@@ -51,7 +59,8 @@ function displayName(value: unknown): string {
     return value.trim();
 }
 
-function parseProfile(id: string, input: Record<string, unknown>): SubscriptionProfile {
+export function parseProfile(id: string, input: Record<string, unknown>): SubscriptionProfile {
+    if (/AGE-SECRET-KEY-1/i.test(JSON.stringify(input))) throw bad('档案只能保存 Age 公钥。');
     const { name, slots, options, enabled = true, headerAuthOnly = true } = input;
     if (!Array.isArray(slots) || slots.length > 32 || typeof enabled !== 'boolean' || typeof headerAuthOnly !== 'boolean') {
         throw bad('档案开关无效，或槽位超过 32 个。');
@@ -81,11 +90,22 @@ function parseProfile(id: string, input: Record<string, unknown>): SubscriptionP
             if (option !== undefined) defaults[key] = option;
         }
     }
-    return { id, name: displayName(name), slots: validated, options: defaults, enabled, headerAuthOnly };
+    const { headerAuthEnabled = true, allowQueryAuth = !headerAuthOnly, uaAuthEnabled = false, sanitizeNodes = true, ageMode = 'off' } = input;
+    if (![headerAuthEnabled, allowQueryAuth, uaAuthEnabled, sanitizeNodes].every(value => typeof value === 'boolean')
+        || (ageMode !== 'off' && ageMode !== 'top' && ageMode !== 'providers' && ageMode !== 'both')) throw bad('档案设置格式无效。');
+    if (!headerAuthEnabled && !allowQueryAuth && !uaAuthEnabled) throw bad('至少启用一种访问门禁。');
+    const uaSecret = input.uaSecret || (uaAuthEnabled ? 'clash.meta/nikki-' + randomSubscriptionKey() : '');
+    if (uaSecret && (typeof uaSecret !== 'string' || !/^[\x21-\x7e]{8,128}$/.test(uaSecret)
+        || /AGE-SECRET-KEY-1/i.test(uaSecret))) throw bad('User-Agent 暗号格式无效。');
+    return { id, name: displayName(name), slots: validated, options: defaults, enabled, headerAuthOnly: !allowQueryAuth,
+        headerAuthEnabled: headerAuthEnabled as boolean, authHeaderName: authHeaderName(input.authHeaderName ?? 'X-Key'),
+        allowQueryAuth: allowQueryAuth as boolean, uaAuthEnabled: uaAuthEnabled as boolean, uaSecret: String(uaSecret),
+        sanitizeNodes: sanitizeNodes as boolean, ageMode, agePublicKey: optionalRecipient(input.agePublicKey, ageMode !== 'off') };
+
 }
 
 export function readProfile(kv: KVNamespace, id: string) {
-    return isProfileId(id) ? kv.get<SubscriptionProfile>(prefix + id, 'json') : Promise.resolve(null);
+    return isProfileId(id) ? kv.get<SubscriptionProfile>(profilePrefix + id, 'json') : Promise.resolve(null);
 }
 
 export function readProfileKey(kv: KVNamespace, id: string) {
@@ -96,8 +116,8 @@ export async function listProfiles(kv: KVNamespace): Promise<SubscriptionProfile
     const profiles: SubscriptionProfile[] = [];
     let cursor: string | undefined;
     do {
-        const page: KVNamespaceListResult<unknown> = await kv.list({ prefix, cursor, limit: 50 });
-        const loaded = await Promise.all(page.keys.map(key => readProfile(kv, key.name.slice(prefix.length))));
+        const page: KVNamespaceListResult<unknown> = await kv.list({ prefix: profilePrefix, cursor, limit: 50 });
+        const loaded = await Promise.all(page.keys.map(key => readProfile(kv, key.name.slice(profilePrefix.length))));
         profiles.push(...loaded.filter(profile => profile !== null));
         cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
@@ -105,7 +125,7 @@ export async function listProfiles(kv: KVNamespace): Promise<SubscriptionProfile
 }
 
 export function independentKey(key: string | null | undefined, masterKey?: string, fallback?: string): key is string {
-    return !!key && /^[\x21-\x7e]{1,128}$/.test(key) && !matchesKey(key, masterKey) && !matchesKey(key, fallback);
+    return isIndependentKey(key, masterKey, fallback);
 }
 
 export async function saveProfile(kv: KVNamespace, input: Record<string, unknown>, id?: string, masterKey?: string, fallback?: string) {
@@ -115,13 +135,14 @@ export async function saveProfile(kv: KVNamespace, input: Record<string, unknown
     if (!id && previous) throw new HTTPException(409, { message: '此档案 ID 已存在。' });
     if (id && !previous) throw new HTTPException(404, { message: '订阅档案不存在。' });
     const profile = parseProfile(profileId, input);
+    if (profile.uaSecret && !isIndependentKey(profile.uaSecret, masterKey, fallback)) throw bad('请使用独立的 User-Agent 暗号。');
     const custom = input.profileKey === undefined ? undefined : validatePassword(input.profileKey, 8);
     if (custom !== undefined && !independentKey(custom, masterKey, fallback)) throw bad('档案密钥需为独立的可见 ASCII 字符，且不能使用管理密码。');
     const previousKey = id ? await readProfileKey(kv, profileId) : null;
     const profileKey = custom ?? previousKey ?? randomSubscriptionKey();
     // A settings-only edit never writes the key, so it cannot undo an overlapping rotation.
     if (profileKey !== previousKey) await kv.put(keyPrefix + profileId, profileKey);
-    await kv.put(prefix + profileId, JSON.stringify(profile));
+    await kv.put(profilePrefix + profileId, JSON.stringify(profile));
     return { ...profile, profileKey };
 }
 
@@ -134,32 +155,6 @@ export async function resetProfileKey(kv: KVNamespace, id: string): Promise<stri
 
 export async function deleteProfile(kv: KVNamespace, id: string): Promise<void> {
     if (!isProfileId(id)) return;
-    await kv.delete(prefix + id);
+    await kv.delete(profilePrefix + id);
     await Promise.all([kv.delete(keyPrefix + id), kv.delete(statusPrefix + id)]);
-}
-
-async function storedProviderKey(kv: KVNamespace, name: string) {
-    for (const prefix of ['sub:', 'subscription:']) {
-        const key = prefix + name;
-        // The exact key sorts before anything with this prefix. Use KV metadata without transferring the subscription body.
-        const page = await kv.list<SubscriptionMetadata>({ prefix: key, limit: 1 });
-        if (page.keys[0]?.name === key) return page.keys[0].metadata?.subKey;
-    }
-    return undefined;
-}
-
-export async function profileSources(kv: KVNamespace, profile: SubscriptionProfile, origin: string, masterKey?: string, fallback?: string): Promise<SubscriptionSource[]> {
-    return Promise.all(profile.slots.flatMap((entry, index) => {
-        if (!entry.enabled) return [];
-        const slot = index + 1;
-        return [(async () => {
-            if (entry.mode === 'auto') return { url: entry.url, interval: entry.interval, slot };
-            const key = await storedProviderKey(kv, entry.storedName);
-            if (!independentKey(key, masterKey, fallback)) throw new HTTPException(422, { message: '第 ' + slot + ' 槽位需要已固化订阅及独立访问密钥。' });
-            return {
-                url: new URL('/kv/sub/' + encodeURIComponent(entry.storedName), origin).href,
-                interval: 86400, slot, headers: { 'X-Key': [key] }
-            };
-        })()];
-    }));
 }

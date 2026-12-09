@@ -4,7 +4,7 @@ import { base64Decode } from 'cloudflare-tools';
 import { Parser } from '../core/parser';
 import { fetchSubscriptionResponse, SubscriptionDownloadError } from '../core/parser/subscription';
 import { randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
-import { userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
+import { parseUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
 
 const maximumBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -89,14 +89,23 @@ export async function readStoredSubscription(kv: KVNamespace, name: string) {
 }
 
 export async function saveHostedSubscription(kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string, requestedSubKey?: unknown) {
+    const bytes = encoder.encode(body).byteLength;
+    if (bytes > maximumBytes) throw new HTTPException(413, { message: '订阅内容超过 8 MiB。' });
+    if (/AGE-SECRET-KEY-1/i.test(body) || (typeof requestedSubKey === 'string' && /AGE-SECRET-KEY-1/i.test(requestedSubKey))) {
+        throw new HTTPException(400, { message: '请勿上传 Age 私钥。' });
+    }
     const details = subscriptionDetails(body);
     const previous = await readStoredSubscription(kv, name);
     const subKey = requestedSubKey !== undefined && requestedSubKey !== '' ? validatePassword(requestedSubKey)
         : previous.metadata?.subKey ?? (previous.value === null ? randomSubscriptionKey() : undefined);
+    let userinfo = upstreamUserinfo || details.userinfo;
+    if (userinfo && (encoder.encode(userinfo).length > 500 || /AGE-SECRET-KEY-1/i.test(userinfo))) {
+        userinfo = Object.entries(parseUserinfo(userinfo)).map(([key, value]) => key + '=' + value).join('; ') || undefined;
+    }
     const metadata: SubscriptionMetadata = {
-        ...details, userinfo: upstreamUserinfo || details.userinfo, ...(subKey ? { subKey } : {}),
-        bytes: encoder.encode(body).byteLength, updatedAt: new Date().toISOString()
+        ...details, userinfo, ...(subKey ? { subKey } : {}), bytes, updatedAt: new Date().toISOString()
     };
+    if (encoder.encode(JSON.stringify(metadata)).byteLength >= 1024) throw new HTTPException(400, { message: '订阅元数据过长。' });
     await kv.put('sub:' + name, body, { metadata });
     return metadata;
 }
@@ -107,13 +116,13 @@ export class UpstreamSubscriptionError extends HTTPException {
     }
 }
 
-export async function fetchSubscription(source: string, timeout = 20_000) {
+export async function fetchSubscription(source: string, timeout = 20_000, redirectLimit = 4) {
     const signal = AbortSignal.timeout(timeout);
     try {
         const response = await fetchSubscriptionResponse(source, {
             headers: { 'User-Agent': 'clash.meta', Accept: 'application/yaml, text/yaml, text/plain, */*', 'Cache-Control': 'no-store' },
             signal, cache: 'no-store', cf: { cacheTtlByStatus: { '200-599': -1 } }
-        });
+        }, redirectLimit);
         if (!response.ok) {
             await response.body?.cancel();
             throw new UpstreamSubscriptionError(response.status);

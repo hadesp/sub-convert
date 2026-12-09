@@ -80,6 +80,7 @@ function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: P
     const excludeBackup = extraAiProviders.length > 0 || !!state?.sourceSlots;
     const lowRateProviders = [...normalProviders.filter(name => !excludeBackup || !backupProviders.includes(name)), ...extraAiProviders];
 
+    const profileCodes = extraAiProviders.map(name => state?.directProviders.find(source => source.name === name)?.profileCode);
     const extraPrefixes = extraAiProviders.map(name => {
         const provider = config['proxy-providers'][name];
         const prefix = '[' + name + '] ';
@@ -105,7 +106,12 @@ function isolateProviderPools(config: ClashType, pools: ProviderPools, state?: P
             const filter = state?.regionFilters.get(lowRateGroup) || group.filter || lowMultiplierPattern;
             group.filter = filter.includes(downloadKeywords) ? filter : `(?:${filter})|${downloadKeywords}`;
             if (extraPrefixes.length) {
-                const excluded = `^(?:${extraPrefixes.join('|')})(?!.*${aiLowRatePattern}).*$`;
+                const prefix = profileCodes.every(Boolean)
+                    ? (state?.directProviders[0]?.sanitizeNodes === false
+                        ? String.raw`(?i:^\[(?:${profileCodes.join('|')})\]\s)`
+                        : String.raw`(?i:\s·\s(?:${profileCodes.join('|')})\d+\b)`)
+                    : `^(?:${extraPrefixes.join('|')})`;
+                const excluded = prefix + `(?!.*${aiLowRatePattern}).*$`;
                 group['exclude-filter'] = [group['exclude-filter'], excluded].filter(Boolean).join('`');
             }
             delete group.proxies;
@@ -243,7 +249,7 @@ export class ClashClient {
                 ...(Object.keys(header).length ? { header } : {}),
                 ...(this.state?.includePattern ? { filter: this.state.includePattern } : {}),
                 ...(this.state?.excludePattern ? { 'exclude-filter': this.state.excludePattern } : {}),
-                override: { 'additional-prefix': '[' + name + '] ' },
+                ...(source.sanitizeNodes ? {} : { override: { 'additional-prefix': '[' + (source.profileCode ?? name) + '] ' } }),
                 'health-check': { enable: false }
             };
             directNames.push(name);

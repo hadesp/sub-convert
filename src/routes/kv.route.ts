@@ -7,16 +7,19 @@ import { authorizeAdmin, clearAdminSession, getMasterKey, matchesKey, privateKvH
     sameOrigin, setAdminSession, validatePassword } from '../shared/kvAuth';
 import { summarizeUserinfo } from '../shared/subscriptionUserinfo';
 import { fetchSubscription, readStoredSubscription, readSubscriptionBody, saveHostedSubscription, subscriptionDetails, subscriptionName, type SubscriptionMetadata } from '../services/hosted-subscriptions';
+import { libraryPrefix, librarySource, readStatusMap, refreshLibraryItem, saveLibraryItem } from '../services/subscription-library';
 import { deskApiRoute } from './desk-api.route';
+import { deskConfigRoute } from './desk-config.route';
 
 export const kvRoute = new Hono<AppBindings>();
 kvRoute.route('/desk', deskApiRoute);
 kvRoute.route('/desk/api', deskApiRoute);
+kvRoute.route('/desk', deskConfigRoute);
 const encoder = new TextEncoder();
 
-async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknown>> {
+async function jsonInput(c: Context<AppBindings>, maximumBytes = 16_384): Promise<Record<string, unknown>> {
     const text = await readSubscriptionBody(c.req.raw.body);
-    if (encoder.encode(text).byteLength > 16_384) throw new HTTPException(413, { message: '请求内容过大。' });
+    if (encoder.encode(text).byteLength > maximumBytes) throw new HTTPException(413, { message: '请求内容过大。' });
     try {
         const value = JSON.parse(text);
         if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -27,9 +30,9 @@ async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknow
 kvRoute.post('/desk/login', async c => {
     privateKvHeaders(c); sameOrigin(c);
     const master = await getMasterKey(c.env);
-    if (!c.env.SUB_KV || !master) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
+    if (!c.env.SUB_KV || !master) throw new HTTPException(503, { message: '入口暂不可用。' });
     const data = await jsonInput(c);
-    if (typeof data.password !== 'string' || !matchesKey(data.password, master)) throw new HTTPException(401, { message: '主密码错误。' });
+    if (typeof data.password !== 'string' || !matchesKey(data.password, master)) throw new HTTPException(401, { message: '口令无效。' });
     await setAdminSession(c, master);
     return c.json({ ok: true });
 });
@@ -81,6 +84,7 @@ kvRoute.post('/desk/fetch', async c => {
 
 kvRoute.get('/desk/list', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
+    const status = await readStatusMap(kv);
     const subscriptions = new Map<string, Record<string, unknown>>();
     // Existing deployed snapshots used subscription:. New writes use sub:.
     for (const prefix of ['sub:', 'subscription:']) {
@@ -103,15 +107,41 @@ kvRoute.get('/desk/list', async c => {
                         try { userinfo = subscriptionDetails(stored.value).userinfo; } catch { /* Legacy content may have no quota. */ }
                     }
                 }
-                subscriptions.set(name, { name, bytes, updatedAt: metadata?.updatedAt ?? null,
+                subscriptions.set(name, { name, bytes, nodes: metadata?.nodes ?? null, updatedAt: metadata?.updatedAt ?? null,
                     subKey: metadata?.subKey ?? null, accessKey: metadata?.subKey ?? c.env.ADMIN_KEY ?? masterKey,
                     userinfo: userinfo ?? null, ...summarizeUserinfo(userinfo) });
             }
             cursor = page.list_complete ? undefined : page.cursor;
         } while (cursor);
     }
-    const items = [...subscriptions.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const items = await Promise.all([...subscriptions].sort(([a], [b]) => a.localeCompare(b)).map(async ([name, item]) => {
+        const source = await librarySource(kv, name);
+        const settings = source.mode === 'remote'
+            ? { mode: source.mode, autoRefresh: source.autoRefresh, intervalSeconds: source.intervalSeconds, sourceLabel: new URL(source.url).origin + '/…' }
+            : source;
+        return { ...item, ...settings, health: status.library?.[name] ?? null };
+    }));
     return c.json({ subscriptions: items, count: items.length });
+});
+
+kvRoute.get('/desk/sub/:name', async c => {
+    const { kv } = await authorizeAdmin(c);
+    const name = subscriptionName(c.req.param('name'));
+    const [snapshot, source] = await Promise.all([readStoredSubscription(kv, name), librarySource(kv, name)]);
+    if (snapshot.value === null) throw new HTTPException(404, { message: '该条目不存在。' });
+    return c.json({ name, ...source, ...(source.mode === 'manual' ? { content: snapshot.value } : {}), nodes: snapshot.metadata?.nodes ?? null });
+});
+
+kvRoute.put('/desk/sub/:name', async c => {
+    const { kv, masterKey } = await authorizeAdmin(c);
+    const result = await saveLibraryItem(kv, subscriptionName(c.req.param('name')), await jsonInput(c, 8 * 1024 * 1024));
+    return c.json({ ...result, accessKey: result.subKey ?? c.env.ADMIN_KEY ?? masterKey });
+});
+
+kvRoute.post('/desk/sub/:name/refresh', async c => {
+    const { kv } = await authorizeAdmin(c);
+    const name = subscriptionName(c.req.param('name'));
+    return c.json(await refreshLibraryItem(kv, name, await librarySource(kv, name)));
 });
 
 kvRoute.delete('/desk/sub/:name', async c => {
@@ -120,6 +150,8 @@ kvRoute.delete('/desk/sub/:name', async c => {
     // Deleting both prefixes also prevents an older snapshot reappearing.
     await kv.delete('sub:' + name);
     await kv.delete('subscription:' + name);
+    const source = await librarySource(kv, name);
+    if (source.mode === 'remote') await kv.delete(libraryPrefix + name);
     return c.json({ name, deleted: true });
 });
 
@@ -128,6 +160,7 @@ kvRoute.post('/desk/sub/:name/password', async c => {
     const name = subscriptionName(c.req.param('name'));
     const data = await jsonInput(c);
     const subKey = validatePassword(data.newPassword);
+    if (/AGE-SECRET-KEY-1/i.test(subKey)) throw new HTTPException(400, { message: '请勿上传 Age 私钥。' });
     const stored = await readStoredSubscription(kv, name);
     if (stored.value === null) throw new HTTPException(404, { message: '尚未固化这个订阅。' });
     const metadata = stored.metadata ?? { ...subscriptionDetails(stored.value), bytes: encoder.encode(stored.value).byteLength, updatedAt: new Date().toISOString() };

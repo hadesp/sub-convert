@@ -113,3 +113,24 @@ export async function writeColdBase(kv: KVNamespace, key: string, base: PublicBa
         await kv.put(coldKey(key), snapshot);
     } catch { /* Edge Cache already has the validated base. */ }
 }
+
+// The cache is addressed by a synthetic digest and is read only after each request is authorized.
+export async function cachedPrivateOutput(origin: string, signature: string, produce: () => Promise<Response>) {
+    const cache = edgeCache();
+    if (!cache) return produce();
+    const key = await publicCacheKey(origin, 'private-output-v1', signature);
+    const cached = await cache.match(key).catch(() => undefined);
+    if (cached) {
+        const headers = new Headers(cached.headers);
+        headers.set('Cache-Control', 'no-store');
+        return new Response(cached.body, { status: cached.status, headers });
+    }
+    const result = await produce();
+    if (result.status === 200) {
+        const copy = result.clone();
+        const headers = new Headers(copy.headers);
+        headers.set('Cache-Control', 'public, max-age=300');
+        await cache.put(key, new Response(copy.body, { status: 200, headers })).catch(() => {});
+    }
+    return result;
+}

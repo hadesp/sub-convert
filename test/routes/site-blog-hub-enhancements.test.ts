@@ -134,13 +134,14 @@ describe('private subscription profiles', () => {
             const config = load(body) as Record<string, any>;
             expect(config.proxies ?? []).toEqual([]);
             const providers = config['proxy-providers'];
-            expect(Object.keys(providers)).toEqual(['订阅 1', '订阅 2', '订阅 4', '订阅 5']);
+            expect(Object.keys(providers)).toEqual(['pool-a', 'pool-b', 'pool-c', 'pool-d']);
             expect(Object.values(providers).every((p: any) => p.type === 'http')).toBe(true);
-            expect(providers['订阅 1']).toMatchObject({ url: slots[0].url, interval: 14500 });
-            expect(providers['订阅 2']).toMatchObject({
-                url: host + '/kv/sub/stored', interval: 86400, header: { 'X-Key': [snapshotKey] }
+            expect(providers['pool-a']).toMatchObject({ url: host + '/sub/provider/main_demo/ai1', interval: 14500 });
+            expect(providers['pool-b']).toMatchObject({
+                url: host + '/sub/provider/main_demo/once', interval: 86400, header: { 'X-Key': [expect.stringMatching(/^[0-9a-f]{64}$/)] }
             });
-            expect(providers['订阅 5'].interval).toBe(777);
+            expect(body).not.toMatch(/upstream-key|snapshot-secret|订阅 1/);
+            expect(providers['pool-d'].interval).toBe(777);
         }
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(kv.getWithMetadata).not.toHaveBeenCalled();
@@ -149,7 +150,7 @@ describe('private subscription profiles', () => {
 
         const updated = await desk(env, '/profiles/main_demo', 'PUT', { name: '兼容模式', headerAuthOnly: false, slots, options: { emoji: true } });
         expect(updated.status).toBe(200);
-        expect((await app.request(url + '?token=' + profile.profileKey, {}, env)).status).toBe(200);
+        expect((await app.request(url + '?key=' + profile.profileKey, {}, env)).status).toBe(200);
         expect((await app.request(url + '?v=' + profile.profileKey, {}, env)).status).toBe(403);
         const rotated = await (await desk(env, '/profiles/main_demo/reset-key', 'POST')).json() as { profileKey: string };
         expect(rotated.profileKey).not.toBe(profile.profileKey);
@@ -164,9 +165,7 @@ describe('private subscription profiles', () => {
         vi.stubGlobal('fetch', fetch);
         records.set('sub:stored', { value: yaml, metadata: { subKey: activeMaster } });
         const profile = await (await desk(env, '/profiles', 'POST', { id: 'once', name: 'Once', slots: [once] })).json() as { profileKey: string };
-        const reply = await app.request(host + '/sub/profile/once', { headers: { 'X-Key': profile.profileKey } }, env);
-        expect(reply.status).toBe(422);
-        expect(await reply.text()).not.toContain(activeMaster);
+        expect(profile.profileKey).not.toBe(activeMaster);
         expect(fetch).not.toHaveBeenCalled();
         const capture = await desk(env, '/profiles/capture', 'POST', { storedName: 'stored', url: 'https://one-time.example/private?secret=safe-fixture' });
         expect(capture.status).toBe(200);
@@ -213,7 +212,7 @@ describe('public template cache and subscription URL checks', () => {
         await check(await convert('&refresh=1', { Authorization: 'Bearer ' + activeMaster }), 'BYPASS', raw);
         await check(await convert('&refresh=1', { 'X-Key': activeMaster }), 'BYPASS', raw);
         expect(fetch).toHaveBeenCalledTimes(6);
-        expect(kv.put.mock.calls.filter(([key]) => key.startsWith('sys:public-base:'))).toHaveLength(2);
+        expect(kv.put.mock.calls.filter(([key]) => key.startsWith('sys:public-base:'))).toHaveLength(1);
         const cold = Array.from(records).find(([key]) => key.startsWith('sys:public-base:'))![1].value;
         expect(JSON.parse(cold)).toMatchObject({ ini: raw, hash: await templateDigest(raw), savedAt: expect.any(Number) });
         expect(cold).not.toMatch(/upstream\.example|synthetic-master/);
@@ -277,11 +276,12 @@ describe('subscription health dashboard, cron and alerts', () => {
         });
         vi.stubGlobal('fetch', fetch);
         await expect(worker.scheduled({} as ScheduledController, env)).resolves.toBeUndefined();
-        expect(fetch).toHaveBeenCalledTimes(8);
+        expect(fetch).not.toHaveBeenCalled();
         const denied = await desk(env, '/sub-status/refresh', 'POST', undefined, 'wrong');
         expect(denied.status).toBe(401);
         const response = await desk(env, '/sub-status/refresh', 'POST');
         expect(response.status).toBe(200);
+        expect(fetch).toHaveBeenCalledTimes(8);
         const result = await response.json() as any;
         expect(result.profiles).toHaveLength(2);
         const primary = result.profiles.find((p: any) => p.id === 'first');

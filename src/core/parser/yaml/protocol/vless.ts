@@ -152,7 +152,7 @@ export function vlessConvert(config: Record<string, any>): string {
             }
             break;
         default:
-            console.warn(`Unsupported network type for URL generation: ${network}`);
+            console.warn('Unsupported network type for URL generation');
     }
 
     if (config.tfo === true) {

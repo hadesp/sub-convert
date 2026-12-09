@@ -1,3 +1,5 @@
+import { deskSecurityPanel, deskTemplatesPanel, deskToolsScript, deskUtilityDialogs } from './desk-tools';
+import { deskQrScript } from './desk-qr.generated';
 import { deskAlertsPanel, deskProfilePanel, deskProfileScript, deskRulePanel } from './desk-profiles';
 import { deskStyle } from './desk-style';
 
@@ -5,8 +7,8 @@ const brand = '<span class="brand-mark" aria-hidden="true"></span>';
 const toast = '<div id="desk-toasts" class="toast-region" aria-hidden="true"></div>';
 const tabs = [
     ['profiles', '订阅档案'],
-    ['snapshots', '固化订阅库'],
-    ['rules', '规则实验室'],
+    ['snapshots', '订阅库'],
+    ['rules', '规则与模板'],
     ['monitor', '监控与安全']
 ];
 const tabButtons = tabs.map(([id, name], index) => '<button type="button" class="tab btn-ghost" role="tab" id="tab-' + id
@@ -14,9 +16,9 @@ const tabButtons = tabs.map(([id, name], index) => '<button type="button" class=
     + name + '</button>').join('');
 const view = (id: string, content: string) => '<section class="stack" id="view-' + id + '" role="tabpanel" aria-labelledby="tab-' + id
     + '"' + (id === 'profiles' ? '' : ' hidden') + '>' + content + '</section>';
-const page = (body: string, script: string) => `<!doctype html>
+const page = (body: string, script: string, login = false) => `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="same-origin"><title>Desk 管理控制台</title><style>${deskStyle}</style></head>
+<meta name="referrer" content="same-origin">${login ? '<meta name="robots" content="noindex,nofollow"><title>Notes · 写作台</title>' : '<title>Desk 管理控制台</title>'}<style>${deskStyle}</style></head>
 <body>${body}${toast}<script>${commonScript}${script}</script></body></html>`;
 
 const commonScript = String.raw`
@@ -111,13 +113,13 @@ const desk = (() => {
 
 export const kvLoginPage = page(
     '<main class="login-layout"><section class="login-card" aria-labelledby="login-title">' + brand + String.raw`
-<h1 id="login-title">Desk 管理控制台</h1>
-<p>使用主密码登录，管理订阅档案、固化订阅和巡检告警。</p>
+<h1 id="login-title">Notes</h1>
+<p>输入访问口令继续。</p>
 <form id="login-form">
-  <label class="field" for="master-password">主密码</label>
+  <label class="field" for="master-password">访问口令</label>
   <div class="secret-row"><input id="master-password" type="password" required autocomplete="current-password" aria-describedby="login-status">
   <button type="button" id="login-password-toggle" class="btn-ghost" aria-controls="master-password" aria-pressed="false">显示</button></div>
-  <button id="login-button" class="btn-primary" type="submit">登录控制台</button>
+  <button id="login-button" class="btn-primary" type="submit">继续</button>
   <p id="login-status" class="status-line notice-error" role="status" aria-live="polite"></p>
 </form></section></main>
 `, String.raw`
@@ -136,24 +138,31 @@ export const kvLoginPage = page(
       mask();
       location.reload();
     } catch (error) {
-      report('login-status', error.message || '登录失败', 'error');
+      report('login-status', '口令无效。', 'error');
     } finally {
       submit.disabled = false;
-      submit.textContent = '登录控制台';
+      submit.textContent = '继续';
     }
   });
 })();
-`);
+`, true);
 
 const snapshotPanel = String.raw`
-<div class="section-heading"><div><h1>固化订阅库</h1><p>保存上游订阅的快照，使用独立密码访问永久链接。</p></div></div>
+<div class="section-heading"><div><h1>订阅库</h1><p>管理远程订阅和自建节点池。</p></div></div>
 <section class="card" aria-labelledby="fetch-title">
-  <div class="card-head"><h2 id="fetch-title">新增 / 刷新单次固化订阅</h2></div>
-  <form id="fetch-form" class="form-grid fetch-grid">
-    <label class="field">订阅名<input id="name" value="sanyuan" required autocomplete="off"></label>
-    <label class="field">临时订阅链接<input id="source" type="url" required autocomplete="off" spellcheck="false" placeholder="粘贴完整链接"></label>
+  <div class="card-head"><h2 id="fetch-title">新增订阅</h2></div>
+  <form id="fetch-form" class="desk-fields">
+    <label class="field">订阅名<input id="name" required autocomplete="off"></label>
+    <label class="field">类型<select id="library-mode"><option value="remote">远程订阅</option><option value="manual">自建节点池</option></select></label>
+    <label class="field field-wide" id="library-url-row">远程链接<input id="source" type="url" required autocomplete="off" spellcheck="false" placeholder="粘贴完整链接"></label>
+    <label class="field field-wide" id="library-content-row" hidden>节点内容<textarea id="library-content" rows="6" spellcheck="false" placeholder="粘贴多行 vless://、hy2:// 或 YAML proxies"></textarea></label>
+    <div id="library-interval-row" class="desk-fields field-wide">
+      <label class="switch"><input id="library-auto" type="checkbox" role="switch">持续抓取</label>
+      <label class="field">抓取间隔（秒）<input id="library-interval" type="number" min="3600" step="1" value="21600" disabled></label>
+    </div>
     <label class="field">订阅专属密码（可选）<input id="sub-key" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则自动生成或沿用"></label>
-    <button id="fetch-button" class="btn-primary" type="submit">一键抓取固化</button>
+    <div class="actions field-wide"><button id="fetch-button" class="btn-primary" type="submit">保存订阅</button>
+      <button id="library-new" class="btn-secondary" type="button">新建 / 清空</button></div>
   </form>
   <p id="result" class="status-line" role="status" aria-live="polite"></p>
   <div id="link-panel" class="permanent" hidden><strong>永久订阅链接</strong><a id="permanent-link" rel="noreferrer"></a>
@@ -163,7 +172,7 @@ const snapshotPanel = String.raw`
 <section id="subscriptions-panel" aria-labelledby="snapshot-title">
   <div class="card-head"><div><h2 id="snapshot-title">已存订阅</h2><p id="list-status" class="status-line" role="status"></p></div>
   <button id="refresh-list" class="btn-secondary" type="button">刷新列表</button></div>
-  <div id="subscription-list" class="subscription-grid"></div>
+  <div id="subscription-list" class="subscription-grid library-rows"></div>
 </section>
 `;
 
@@ -186,7 +195,7 @@ const monitorPanel = String.raw`
   </form>
   <p id="password-status" class="status-line" role="status" aria-live="polite"></p>
 </section></div>
-`;
+` + deskSecurityPanel + '<details class="card advanced"><summary>高级：分组规则自测</summary><div class="advanced-content">' + deskRulePanel + '</div></details>';
 
 const shell = String.raw`
 <header class="topbar">
@@ -215,7 +224,7 @@ const shell = String.raw`
   <div id="desk-alert-banner" aria-label="订阅巡检告警" role="region" hidden></div>
   <p id="desk-status" class="status-line" role="status" aria-live="polite"></p>
 ` + view('profiles', deskProfilePanel) + view('snapshots', snapshotPanel)
-    + view('rules', deskRulePanel) + view('monitor', monitorPanel) + '</main>';
+    + view('rules', deskTemplatesPanel) + view('monitor', monitorPanel) + '</main>' + deskUtilityDialogs;
 
 export const kvPage = page(shell, String.raw`
 (() => {
@@ -231,6 +240,7 @@ export const kvPage = page(shell, String.raw`
       get(tab.getAttribute('aria-controls')).hidden = !current;
     }
     if (historyEntry && location.hash !== '#' + selected.dataset.deskTab) history.pushState(null, '', '#' + selected.dataset.deskTab);
+    globalThis.dispatchEvent(new Event('desk-tab-changed'));
     if (scroll) globalThis.scrollTo?.({ top: 0 });
     if (focus) selected.focus();
   }
@@ -272,7 +282,33 @@ export const kvPage = page(shell, String.raw`
     const card = element('article', '', 'card snapshot-card');
     card.setAttribute('data-stored-subscription', item.name);
     const title = element('div', '', 'card-head');
-    title.append(element('h3', item.name), element('span', (item.bytes ?? 0) + ' bytes', 'pill'));
+    title.append(element('h3', item.name), element('span', item.mode === 'remote' ? '远程' : '自建', 'pill'));
+    const sourceInfo = element('small', item.mode === 'remote' ? item.sourceLabel ?? '远程链接' : (item.nodes ?? '未知') + ' 个节点');
+    const identity = element('div', '', 'library-identity');
+    identity.append(title, sourceInfo);
+    const path = '/desk/sub/' + encodeURIComponent(item.name);
+    const schedule = element('div', '', 'library-schedule');
+    if (item.mode === 'remote') {
+      const label = element('label', '持续抓取', 'switch');
+      const auto = element('input'); auto.type = 'checkbox'; auto.checked = !!item.autoRefresh;
+      auto.setAttribute('role', 'switch');
+      label.append(auto);
+      const interval = element('small', auto.checked ? (item.intervalSeconds ?? 21600) + ' 秒' : '仅单次固化');
+      auto.addEventListener('change', async () => {
+        auto.disabled = true;
+        try {
+          const config = await api(path);
+          await api(path, 'PUT', { ...config, autoRefresh: auto.checked });
+          interval.textContent = auto.checked ? config.intervalSeconds + ' 秒' : '仅单次固化';
+        } catch (error) { auto.checked = !auto.checked; report('list-status', error.message, 'error'); }
+        finally { auto.disabled = false; }
+      });
+      schedule.append(label, interval);
+    } else schedule.append(element('small', '本地节点池'));
+    if (item.health?.state) {
+      const health = element('span', { HEALTHY: '正常', WARNING: '预警', INVALID: '失效' }[item.health.state], 'pill');
+      health.dataset.health = item.health.state; schedule.append(health);
+    }
 
     const quota = element('div', '', 'quota'), quotaRow = element('div', '', 'quota-row');
     const remaining = item.remainingBytes == null ? '未知' : (item.remainingBytes / 1024 ** 3).toFixed(2) + ' GB';
@@ -350,8 +386,23 @@ export const kvPage = page(shell, String.raw`
       } catch (error) { report('list-status', '删除失败：' + error.message, 'error'); }
       finally { remove.disabled = false; }
     });
-    actions.append(button('复制永久链接', 'secondary', () => copyLink(item.name, item.accessKey, 'list-status')), edit, remove);
-    card.append(title, quota, meta, label, credentials, actions, change);
+    actions.append(button('修改', 'secondary', async () => {
+      try {
+        const config = await api(path);
+        fillLibrary(config);
+        get('fetch-form').scrollIntoView({ block: 'start' });
+      } catch (error) { report('list-status', error.message, 'error'); }
+    }), button('立即抓取', 'secondary', async () => {
+      try {
+        await api(path + '/refresh', 'POST');
+        await refreshList();
+        report('list-status', '已更新：' + item.name, 'success');
+      } catch (error) { report('list-status', error.message, 'error'); }
+    }, { disabled: item.mode !== 'remote' }), button('复制链接', 'secondary', () => copyLink(item.name, item.accessKey, 'list-status')),
+    button('二维码', 'ghost', () => desk.showQr(permanentLink(item.name, item.accessKey), 'list-status'), { disabled: !item.accessKey }), edit, remove);
+    const traffic = element('div', '', 'library-traffic'); traffic.append(quota, meta);
+    const keyPanel = element('div', '', 'library-key'); keyPanel.append(label, credentials, change);
+    card.append(identity, schedule, traffic, keyPanel, actions);
     return card;
   }
   function updateListCount() {
@@ -381,18 +432,46 @@ export const kvPage = page(shell, String.raw`
   desk.refreshSnapshots = refreshList;
   get('refresh-list').addEventListener('click', refreshList);
   refreshList();
+  function updateLibraryForm() {
+    const manual = get('library-mode').value === 'manual';
+    get('library-url-row').hidden = manual;
+    get('library-content-row').hidden = !manual;
+    get('library-interval-row').hidden = manual;
+    get('source').required = !manual;
+    get('library-content').required = manual;
+    get('library-interval').disabled = manual || !get('library-auto').checked;
+  }
+  function fillLibrary(data = {}) {
+    get('name').value = data.name ?? '';
+    get('name').readOnly = !!data.name;
+    get('fetch-title').textContent = data.name ? '修改订阅' : '新增订阅';
+    get('library-mode').value = data.mode ?? 'remote';
+    get('source').value = data.url ?? '';
+    get('library-content').value = data.content ?? '';
+    get('library-auto').checked = !!data.autoRefresh;
+    get('library-interval').value = data.intervalSeconds ?? 21600;
+    get('sub-key').value = '';
+    updateLibraryForm();
+  }
+  get('library-mode').addEventListener('change', updateLibraryForm);
+  get('library-auto').addEventListener('change', updateLibraryForm);
+  get('library-new').addEventListener('click', () => { fillLibrary(); get('name').focus(); });
+  updateLibraryForm();
   get('fetch-form').addEventListener('submit', async event => {
     event.preventDefault();
-    const name = get('name').value.trim();
+    const name = get('name').value.trim(), mode = get('library-mode').value || 'remote';
     get('fetch-button').disabled = true; get('link-panel').hidden = true;
-    report('result', '正在抓取…'); report('copy-status', '');
+    report('result', '正在保存…'); report('copy-status', '');
     try {
-      const data = await api('/desk/fetch', 'POST', { name, url: get('source').value.trim(), subKey: get('sub-key').value });
-      showPermanentLink(name, data.accessKey);
+      const source = mode === 'manual' ? { content: get('library-content').value }
+        : { url: get('source').value.trim(), autoRefresh: get('library-auto').checked,
+            intervalSeconds: Number(get('library-interval').value || 21600) };
+      const data = await api('/desk/sub/' + encodeURIComponent(name), 'PUT', { mode, ...source, subKey: get('sub-key').value || undefined });
+      if (data.accessKey) showPermanentLink(name, data.accessKey);
       get('sub-key').value = '';
-      report('result', '固化成功 · 节点数：' + data.nodes + ' · ' + data.bytes + ' bytes', 'success');
+      report('result', '已保存 · 节点数：' + (data.nodes ?? '未知'), 'success');
       await refreshList();
-    } catch (error) { report('result', '抓取失败：' + error.message, 'error'); }
+    } catch (error) { report('result', '保存失败：' + error.message, 'error'); }
     finally { get('fetch-button').disabled = false; }
   });
   get('copy-button').addEventListener('click', () => {
@@ -415,4 +494,4 @@ export const kvPage = page(shell, String.raw`
     finally { get('password-button').disabled = false; }
   });
 })();
-` + deskProfileScript);
+` + deskProfileScript + deskQrScript + deskToolsScript);

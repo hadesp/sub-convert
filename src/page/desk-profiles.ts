@@ -15,7 +15,8 @@ export const deskProfilePanel = String.raw`
           <h2 id="profile-detail-title">档案设置</h2>
           <div class="actions">
             <button id="profile-copy" class="btn-secondary" type="button">复制订阅链接</button>
-            <button id="header-copy" class="btn-secondary" type="button">复制 X-Key 请求头</button>
+            <button id="header-copy" class="btn-secondary" type="button">复制请求头</button>
+            <button id="profile-ua-copy" class="btn-secondary" type="button">复制 Nikki 暗号</button>
           </div>
         </div>
         <div class="desk-fields">
@@ -32,10 +33,27 @@ export const deskProfilePanel = String.raw`
       <details class="card advanced" id="profile-advanced">
         <summary>高级转换与安全参数</summary>
         <div class="advanced-content">
-          <label class="switch"><input id="profile-header" type="checkbox" role="switch">仅接受请求头鉴权</label>
+          <div class="actions">
+            <button id="profile-openclash" class="btn-secondary" type="button">OpenClash 预设</button>
+            <button id="profile-nikki" class="btn-secondary" type="button">Nikki 预设</button>
+            <button id="profile-mixin" class="btn-secondary" type="button">复制 Nikki Mixin</button>
+          </div>
+          <div class="actions">
+            <label class="switch"><input id="profile-header" type="checkbox" role="switch">请求头门禁</label>
+            <label class="switch"><input id="profile-ua-enabled" type="checkbox" role="switch">User-Agent 暗号</label>
+            <label class="switch"><input id="profile-query" type="checkbox" role="switch">URL 参数门禁</label>
+            <label class="switch"><input id="profile-sanitize" type="checkbox" role="switch">清洗节点名称</label>
+          </div>
           <div class="desk-fields">
             <label>转换目标<select id="profile-target"><option value="clash">Clash / Mihomo (OpenClash)</option><option value="clashr">ClashR</option></select></label>
+            <label>请求头名称<input id="profile-header-name" placeholder="X-Key" autocomplete="off"></label>
             <label>自定义档案密钥<input id="profile-key" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="留空则生成或沿用密钥"></label>
+            <label>User-Agent 暗号<input id="profile-ua-secret" type="password" autocomplete="new-password" placeholder="留空自动生成"></label>
+            <label>Age 加密模式<select id="profile-age-mode"><option value="off">关闭</option><option value="top">顶层配置</option>
+              <option value="providers">子节点池</option><option value="both">顶层与子节点池</option></select></label>
+            <label class="field-wide">Age 公钥<input id="profile-age-key" placeholder="age1…" autocomplete="off" spellcheck="false"></label>
+            <div class="actions field-wide"><button id="profile-age-generate" class="btn-secondary" type="button">生成 Age 密钥对</button>
+              <button id="profile-ua-generate" class="btn-secondary" type="button">生成 Nikki 暗号</button></div>
             <label>包含规则<input id="profile-include" maxlength="2048"></label>
             <label>排除规则<input id="profile-exclude" maxlength="2048"></label>
           </div>
@@ -53,7 +71,6 @@ export const deskProfilePanel = String.raw`
 `;
 
 export const deskRulePanel = String.raw`
-<div class="section-heading"><div><h1>规则实验室</h1><p>预览节点名的分组结果，检查 AI、低倍率和高质量节点规则。</p></div></div>
 <div class="lab-grid">
   <section class="card" aria-labelledby="rule-input-title">
     <div class="card-head"><h2 id="rule-input-title">节点输入</h2></div>
@@ -372,7 +389,15 @@ export const deskProfileScript = String.raw`
     get('profile-id').readOnly = !!active.saved;
     get('profile-name').value = active.name;
     get('profile-enabled').checked = active.enabled;
-    get('profile-header').checked = active.headerAuthOnly !== false;
+    get('profile-header').checked = active.headerAuthEnabled !== false;
+    get('profile-header-name').value = active.authHeaderName || 'X-Key';
+    get('profile-query').checked = active.allowQueryAuth ?? active.headerAuthOnly === false;
+    get('profile-ua-enabled').checked = !!active.uaAuthEnabled;
+    get('profile-ua-secret').value = active.uaSecret ?? '';
+    get('profile-ua-copy').disabled = !active.uaSecret;
+    get('profile-sanitize').checked = active.sanitizeNodes !== false;
+    get('profile-age-mode').value = active.ageMode ?? 'off';
+    get('profile-age-key').value = active.agePublicKey ?? '';
     get('profile-key').value = '';
     get('profile-target').value = active.options.target || 'clash';
     for (const filter of ['include', 'exclude']) get('profile-' + filter).value = active.options[filter] || '';
@@ -433,7 +458,11 @@ export const deskProfileScript = String.raw`
       }
       const body = {
         id: get('profile-id').value, name: get('profile-name').value, enabled: get('profile-enabled').checked,
-        headerAuthOnly: get('profile-header').checked, profileKey: get('profile-key').value || undefined, options,
+        headerAuthOnly: !get('profile-query').checked, allowQueryAuth: get('profile-query').checked,
+        headerAuthEnabled: get('profile-header').checked, authHeaderName: get('profile-header-name').value || 'X-Key',
+        uaAuthEnabled: get('profile-ua-enabled').checked, uaSecret: get('profile-ua-secret').value.trim(),
+        sanitizeNodes: get('profile-sanitize').checked, ageMode: get('profile-age-mode').value,
+        agePublicKey: get('profile-age-key').value.trim(), profileKey: get('profile-key').value || undefined, options,
         slots: active.slots.map(({ id, name, enabled, mode, url, interval, storedName }) =>
           ({ id, name, enabled, mode, ...(mode === 'auto' ? { url, interval } : { storedName }) }))
       };
@@ -453,11 +482,46 @@ export const deskProfileScript = String.raw`
   get('profile-copy').addEventListener('click', () => {
     if (!active?.profileKey) return;
     const url = new URL('/sub/profile/' + encodeURIComponent(active.id), location.origin);
-    if (active.headerAuthOnly === false) url.searchParams.set('key', active.profileKey);
+    if (active.allowQueryAuth ?? active.headerAuthOnly === false) url.searchParams.set('key', active.profileKey);
     return copy(url.href, '订阅链接');
   });
   get('header-copy').addEventListener('click', () => {
-    if (active?.profileKey) return copy('X-Key: ' + active.profileKey, 'X-Key 请求头');
+    if (active?.profileKey) return copy((active.authHeaderName || 'X-Key') + ': ' + active.profileKey, '鉴权请求头');
+  });
+  get('profile-ua-copy').addEventListener('click', () => {
+    if (active?.uaSecret) return copy(active.uaSecret, 'Nikki User-Agent 暗号');
+  });
+  get('profile-ua-generate').addEventListener('click', () => {
+    get('profile-ua-enabled').checked = true;
+    get('profile-ua-secret').value = 'clash.meta/nikki-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  });
+  get('profile-openclash').addEventListener('click', () => {
+    get('profile-header').checked = true;
+    get('profile-header-name').value = 'X-Key';
+    get('profile-ua-enabled').checked = false;
+    get('profile-query').checked = false;
+    get('profile-age-mode').value = 'top';
+  });
+  get('profile-nikki').addEventListener('click', () => {
+    get('profile-header').checked = false;
+    get('profile-query').checked = false;
+    get('profile-ua-enabled').checked = true;
+    if (!get('profile-ua-secret').value) get('profile-ua-generate').click();
+    get('profile-age-mode').value = 'providers';
+  });
+  get('profile-age-generate').addEventListener('click', () => desk.generateAgeKey('profile-age-key', 'profile-message'));
+  get('profile-mixin').addEventListener('click', () => {
+    const slots = active?.slots.filter(slot => slot.enabled) ?? [];
+    if (!slots.length) { report('profile-message', '请先启用槽位。', 'error'); return; }
+    const code = number => {
+      let result = '';
+      for (; number > 0; number = Math.floor((number - 1) / 26)) result = String.fromCharCode(97 + (number - 1) % 26) + result;
+      return result;
+    };
+    const lines = ['# Nikki Mixin：将私钥填入以下占位符。',
+      '# 顶层也加密时，在客户端本地设置 CLASH_AGE_SECRET_KEY。', 'proxy-providers:'];
+    slots.forEach((_, index) => lines.push('  pool-' + code(index + 1) + ':', '    age-secret-key: "<填入本地私钥>"'));
+    return copy(lines.join('\n') + '\n', 'Nikki Mixin');
   });
   get('profile-reset').addEventListener('click', async () => {
     if (!active?.saved || !confirm('重置后，使用旧密钥的客户端需要更新。继续？')) return;
@@ -572,6 +636,10 @@ export const deskProfileScript = String.raw`
   });
 
   globalThis.addEventListener('desk-snapshots-loaded', syncSnapshotStatuses);
+  globalThis.addEventListener('desk-restore-complete', () => {
+    loadProfiles().catch(error => report('profile-message', error.message, 'error'));
+    loadDashboard().catch(error => report('monitor-status', error.message, 'error'));
+  });
   loadProfiles().catch(error => report('profile-message', error.message, 'error'));
   loadDashboard().catch(error => report('monitor-status', error.message, 'error'));
   api('/desk/alerts').then(fillAlerts).catch(error => report('alert-message', error.message, 'error'));

@@ -99,7 +99,7 @@ export async function authorizeAdmin(c: Context<AppBindings>, scope = deskSessio
     const kv = c.env.SUB_KV;
     if (!kv || !masterKey) throw new HTTPException(503, { message: 'KV 管理服务尚未配置。' });
     if (!matchesKey(providedKey(c), masterKey)) {
-        if (!await hasAdminSession(c, masterKey, scope)) throw new HTTPException(401, { message: '请登录或提供当前主密码。' });
+        if (!await hasAdminSession(c, masterKey, scope)) throw new HTTPException(401, { message: '口令无效。' });
         sameOrigin(c);
     }
     return { kv, masterKey };

@@ -108,6 +108,10 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
         if (url === '/desk/profiles' && options?.method === 'GET') return Response.json({ profiles: [profile] });
         if (url === '/desk/profiles' || url === '/desk/profiles/primary') return Response.json({ id: profile.id });
         if (url === '/desk/sub-status' || url === '/desk/sub-status/refresh') return Response.json(dashboard);
+        if (url === '/desk/custom-rules') return Response.json({ rules: [] });
+        if (url === '/desk/custom-ini') return Response.json({ enabled: false, ini: '' });
+        if (url === '/desk/audit-logs') return Response.json({ logs: [] });
+        if (url === '/desk/convert-auth') return Response.json({ enabled: false });
         if (url === '/desk/alerts') return options?.method === 'PUT' ? Response.json(JSON.parse(options.body!)) : Response.json(alerts);
         if (url === '/desk/test-rules') return Response.json({ results: [
             { name: JSON.parse(options!.body!).nodes[0], matched: ['🐢 低倍率节点'], excluded: ['🇯🇵 AI日本'] }
@@ -148,7 +152,9 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
 describe('cookie-only Desk pages', () => {
     it('renders a standalone login card and sends the password only to the existing login API', async () => {
         const { get, fetch, location, localStorage } = runtime(kvLoginPage);
-        expect(kvLoginPage).toContain('Desk 管理控制台');
+        expect(kvLoginPage).toContain('<title>Notes · 写作台</title>');
+        expect(kvLoginPage).toContain('noindex,nofollow');
+        expect(kvLoginPage).not.toMatch(/订阅|节点|档案|固化|分流|巡检|告警|Clash|Mihomo|Nikki|代理|管理控制台|主密码/i);
         expect(kvLoginPage).not.toContain('id="subscription-list"');
         expect(get('master-password').type).toBe('password');
         get('login-password-toggle').trigger('click');
@@ -170,7 +176,7 @@ describe('cookie-only Desk pages', () => {
         const { get, fetch, location } = runtime(kvLoginPage);
         fetch.mockResolvedValueOnce(Response.json({ message: '主密码错误。' }, { status: 401 }));
         await get('login-form').trigger('submit');
-        expect(get('login-status').textContent).toBe('主密码错误。');
+        expect(get('login-status').textContent).toBe('口令无效。');
         expect(get('desk-toasts').firstElementChild.dataset.tone).toBe('error');
         expect(location.reload).not.toHaveBeenCalled();
     });
@@ -203,11 +209,12 @@ describe('cookie-only Desk pages', () => {
     it('preserves a pasted URL exactly, creates a password-specific link and copies it', async () => {
         const { get, request, clipboard } = runtime();
         await settle();
+        get('name').value = 'sanyuan';
         get('source').value = upstream;
         get('sub-key').value = 'custom-sub-key';
         await get('fetch-form').trigger('submit');
-        const options = request('/desk/fetch', 'POST');
-        expect(JSON.parse(options.body)).toEqual({ name: 'sanyuan', url: upstream, subKey: 'custom-sub-key' });
+        const options = request('/desk/sub/sanyuan', 'PUT');
+        expect(JSON.parse(options.body)).toEqual({ mode: 'remote', url: upstream, subKey: 'custom-sub-key', autoRefresh: false, intervalSeconds: 21600 });
         expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
         expect(options.credentials).toBe('same-origin');
         expect(get('result').textContent).toContain('节点数：2');
@@ -229,7 +236,7 @@ describe('cookie-only Desk pages', () => {
         expect(secret.type).toBe('text');
         const change = card.querySelector('form');
         const actions = card.querySelector('.actions');
-        const [copy, edit, remove] = actions.children;
+        const [, , copy, , edit, remove] = actions.children;
         edit.trigger('click');
         expect(change.hidden).toBe(false);
         change.querySelector('input').value = 'new-key';

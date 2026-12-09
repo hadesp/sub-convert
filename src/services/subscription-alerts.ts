@@ -13,7 +13,7 @@ export async function readAlertConfig(kv: KVNamespace) {
     return { ...defaultConfig, ...await kv.get<AlertConfig>(key, 'json') };
 }
 
-export async function saveAlertConfig(kv: KVNamespace, input: Record<string, unknown>) {
+export function validateAlertConfig(input: Record<string, unknown>): AlertConfig {
     const { enabled, senderEmail, recipientEmail, webhookUrl, remainingPercent, expiryDays } = input;
     const email = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
     if (typeof enabled !== 'boolean' || typeof senderEmail !== 'string' || !email.test(senderEmail)
@@ -23,8 +23,12 @@ export async function saveAlertConfig(kv: KVNamespace, input: Record<string, unk
         || typeof expiryDays !== 'number' || !Number.isFinite(expiryDays) || expiryDays < 0 || expiryDays > 365) {
         throw new HTTPException(400, { message: '检查邮件地址与阈值。发件人需使用 @52052009.xyz。' });
     }
-    const config: AlertConfig = { enabled, senderEmail, recipientEmail, remainingPercent, expiryDays,
+    return { enabled, senderEmail, recipientEmail, remainingPercent, expiryDays,
         webhookUrl: webhookUrl.trim() ? sourceUrl(webhookUrl.trim()).href : '' };
+}
+
+export async function saveAlertConfig(kv: KVNamespace, input: Record<string, unknown>) {
+    const config = validateAlertConfig(input);
     await kv.put(key, JSON.stringify(config));
     return config;
 }

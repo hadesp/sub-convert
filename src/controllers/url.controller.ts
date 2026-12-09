@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import type { AppBindings } from '../bindings';
-import type { UrlService } from '../services/url.service';
+import type { SubOutputPolicy, UrlService } from '../services/url.service';
 import { HTTPException } from 'hono/http-exception';
 import { getTargetConfig } from '../page/config/targetConfig';
 import { getConfiguredAdminKey, safeEqualString } from '../shared/adminKey';
@@ -9,12 +9,15 @@ import type { SubscriptionSource } from '../core/parser/subscription';
 export class UrlController {
     constructor(private readonly service: UrlService) {}
 
-    async toSub(c: Context<AppBindings>, request = c.req.raw, sources?: readonly SubscriptionSource[]): Promise<Response> {
+    async toSub(c: Context<AppBindings>, request = c.req.raw, sources?: readonly SubscriptionSource[], policy?: SubOutputPolicy): Promise<Response> {
         const convertType = new URL(request.url).searchParams.get('target');
         if (!convertType) {
             throw new HTTPException(400, { message: 'Unsupported client type' });
         }
 
+        if (policy?.recipient && !['clash', 'clashr'].includes(convertType)) {
+            throw new HTTPException(400, { message: 'Age 加密仅支持 YAML 客户端。' });
+        }
         const supportList = getTargetConfig().map(item => item.value);
         if (!supportList.includes(convertType)) {
             throw new HTTPException(400, {
@@ -27,7 +30,7 @@ export class UrlController {
             const execution = c.executionCtx;
             defer = promise => execution.waitUntil(promise);
         } catch { /* The Node adapter has no Workers execution context. */ }
-        const { body, contentType, warnings, template } = await this.service.toSub(request, c.env, convertType, sources, defer);
+        const { body, contentType, warnings, template } = await this.service.toSub(request, c.env, convertType, sources, defer, policy);
         return c.body(body, 200, {
             'Content-Type': contentType,
             'Cache-Control': 'no-store',
