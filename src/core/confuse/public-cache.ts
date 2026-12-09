@@ -4,10 +4,13 @@ const CACHE_SECONDS = 300;
 const BASE_RETENTION_SECONDS = 24 * 60 * 60;
 const CREATED_AT_HEADER = 'X-Sub-Convert-Cached-At';
 
-export async function publicCacheKey(origin: string, kind: string, input: string): Promise<string> {
+export async function templateDigest(input: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-    const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-    return new URL('/.sub-convert-cache/v2/' + kind + '/' + hash, origin).href;
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function publicCacheKey(origin: string, kind: string, input: string): Promise<string> {
+    return new URL('/.sub-convert-cache/v3/' + kind + '/' + await templateDigest(input), origin).href;
 }
 
 function edgeCache(): Cache | undefined {
@@ -61,21 +64,52 @@ export interface CachedPublicBase extends PublicBase {
     expiresAt: number;
 }
 
+function asPublicBase(value: unknown): PublicBase | undefined {
+    const base = value as Partial<PublicBase> | null;
+    if (!base || typeof base.ini !== 'string' || !base.config || !Array.isArray(base.config['proxy-groups'])
+        || !Array.isArray(base.config.rules) || !Array.isArray(base.config.proxies) || base.config.proxies.length
+        || Object.keys(base.config['proxy-providers'] ?? {}).length) return;
+    return { ini: base.ini, config: base.config };
+}
+
 // One cache write links the INI used for node filters to its rendered base.
 // The request's actual providers are attached later, outside this cache.
 export async function readPublicBase(key: string): Promise<CachedPublicBase | undefined> {
     const entry = await readEntry(key, BASE_RETENTION_SECONDS);
     if (!entry) return;
     try {
-        const base: PublicBase = JSON.parse(entry.body);
-        if (typeof base.ini !== 'string' || !base.config || !Array.isArray(base.config['proxy-groups'])
-            || !Array.isArray(base.config.rules) || !Array.isArray(base.config.proxies) || base.config.proxies.length
-            || Object.keys(base.config['proxy-providers'] ?? {}).length) return;
-        return { ...base, freshUntil: entry.createdAt + CACHE_SECONDS * 1000,
+        const base = asPublicBase(JSON.parse(entry.body));
+        if (base) return { ...base, freshUntil: entry.createdAt + CACHE_SECONDS * 1000,
             expiresAt: entry.createdAt + BASE_RETENTION_SECONDS * 1000 };
+        return undefined;
     } catch { return undefined; }
 }
 
 export function writePublicBase(key: string, base: PublicBase): Promise<void> {
     return writeEntry(key, JSON.stringify(base), BASE_RETENTION_SECONDS);
+}
+
+function coldKey(key: string): string {
+    return 'sys:public-base:v3:' + new URL(key).pathname.split('/').at(-1);
+}
+
+export async function readColdBase(kv: KVNamespace | undefined, key: string): Promise<(PublicBase & { hash: string }) | undefined> {
+    try {
+        const value = await kv?.get<{ savedAt: number; hash: string }>(coldKey(key), 'json');
+        if (value && Number.isSafeInteger(value.savedAt) && value.savedAt > 0 && /^[a-f0-9]{64}$/.test(value.hash)) {
+            const base = asPublicBase(value);
+            if (base && await templateDigest(base.ini) === value.hash) return { ...base, hash: value.hash };
+        }
+    } catch { /* A KV outage must not hide a usable Edge Cache entry. */ }
+    return undefined;
+}
+
+export async function writeColdBase(kv: KVNamespace, key: string, base: PublicBase, hash: string): Promise<void> {
+    try {
+        // Serialize before yielding: restoration later attaches private providers to config.
+        const snapshot = JSON.stringify({ ...base, savedAt: Date.now(), hash });
+        const previous = await kv.get<{ hash: string }>(coldKey(key), 'json');
+        if (previous?.hash === hash) return;
+        await kv.put(coldKey(key), snapshot);
+    } catch { /* Edge Cache already has the validated base. */ }
 }

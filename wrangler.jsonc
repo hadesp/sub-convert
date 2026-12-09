@@ -2,7 +2,7 @@
     "$schema": "node_modules/wrangler/config-schema.json",
     "name": "site-blog-hub",
     "main": "src/adapters/cloudflare.ts",
-    "compatibility_date": "2023-05-18",
+    "compatibility_date": "2025-12-01",
     "compatibility_flags": ["nodejs_compat"],
     "workers_dev": true,
     "routes": [{ "pattern": "blog.52052009.xyz", "custom_domain": true }],
@@ -13,6 +13,10 @@
         }
     ],
     "observability": {
-        "enabled": false
-    }
+        "enabled": true,
+        "logs": { "enabled": true, "invocation_logs": false },
+        "traces": { "enabled": false }
+    },
+    "send_email": [{ "name": "EMAIL" }],
+    "triggers": { "crons": ["30 0 * * *"] }
 }

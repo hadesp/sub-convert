@@ -1,144 +1,418 @@
-const style = String.raw`
-*{box-sizing:border-box}body{margin:0;background:#f5f6f7;color:#20252b;font:16px/1.6 system-ui,sans-serif}
-main{max-width:760px;margin:5vh auto;padding:28px;background:white;border:1px solid #e1e5e8;border-radius:12px}
-h1{font-size:24px;margin:0}h2{font-size:20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px}
-section{margin-top:24px;padding-top:12px;border-top:1px solid #e1e5e8}label{display:block;margin:14px 0 5px}
-input{display:block;width:100%;padding:10px;border:1px solid #bcc5ce;border-radius:6px;font:inherit}
-input:focus{outline:2px solid #168176;outline-offset:2px}button{padding:10px 15px;border:0;border-radius:6px;background:#136f65;color:white;font:inherit;cursor:pointer}
-button:disabled{opacity:.55;cursor:wait}form>button{margin-top:18px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.7 ui-monospace,monospace}
-a{display:block;margin:10px 0;overflow-wrap:anywhere;color:#136f65}small{display:block;color:#65717b}article{padding:14px;margin-top:12px;border:1px solid #e1e5e8;border-radius:6px;overflow-wrap:anywhere}
-.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.danger{background:#a12c35}@media(max-width:800px){main{margin:16px 10px;padding:20px}}
-`;
-const page = (title: string, body: string, script: string) => `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${title}</title><style>${style}</style></head>
-<body><main>${body}</main><script>${script}</script></body></html>`;
+import { deskAlertsPanel, deskProfilePanel, deskProfileScript, deskRulePanel } from './desk-profiles';
+import { deskStyle } from './desk-style';
 
-export const kvLoginPage = page(' ', String.raw`
+const brand = '<span class="brand-mark" aria-hidden="true"></span>';
+const toast = '<div id="desk-toasts" class="toast-region" aria-hidden="true"></div>';
+const tabs = [
+    ['profiles', '订阅档案'],
+    ['snapshots', '固化订阅库'],
+    ['rules', '规则实验室'],
+    ['monitor', '监控与安全']
+];
+const tabButtons = tabs.map(([id, name], index) => '<button type="button" class="tab btn-ghost" role="tab" id="tab-' + id
+    + '" aria-controls="view-' + id + '" aria-selected="' + (index === 0) + '" tabindex="' + (index === 0 ? '0' : '-1') + '" data-desk-tab="' + id + '">'
+    + name + '</button>').join('');
+const view = (id: string, content: string) => '<section class="stack" id="view-' + id + '" role="tabpanel" aria-labelledby="tab-' + id
+    + '"' + (id === 'profiles' ? '' : ' hidden') + '>' + content + '</section>';
+const page = (body: string, script: string) => `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin"><title>Desk 管理控制台</title><style>${deskStyle}</style></head>
+<body>${body}${toast}<script>${commonScript}${script}</script></body></html>`;
+
+const commonScript = String.raw`
+const desk = (() => {
+  const get = id => document.getElementById(id);
+  const element = (tag, content = '', className = '') => {
+    const node = document.createElement(tag);
+    node.textContent = content;
+    if (className) node.className = className;
+    return node;
+  };
+  function button(label, style, action, options = {}) {
+    const node = element('button', label, 'btn-' + style + (options.label ? ' icon-btn' : ''));
+    node.type = 'button';
+    node.disabled = !!options.disabled;
+    if (options.label) {
+      node.setAttribute('aria-label', options.label);
+      node.title = options.label;
+    }
+    node.addEventListener('click', action);
+    return node;
+  }
+  let refreshing = false;
+  async function api(path, method = 'GET', data, reloadOnUnauthorized = true) {
+    const options = { method, credentials: 'same-origin', cache: 'no-store', redirect: 'error' };
+    if (data !== undefined) {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(data);
+    }
+    const response = await fetch(path, options);
+    if (response.status === 401 && reloadOnUnauthorized && !refreshing) {
+      refreshing = true;
+      location.reload();
+    }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.message || '请求失败（HTTP ' + response.status + '）');
+    return result;
+  }
+  function report(id, text, tone = '') {
+    const status = get(id);
+    status.textContent = text;
+    status.dataset.tone = tone;
+    if (!tone || !text) return;
+    const region = get('desk-toasts');
+    const item = element('div', '', 'toast');
+    item.dataset.tone = tone;
+    item.append(element('span', tone === 'error' ? '!' : '✓', 'toast-mark'), element('span', text));
+    if (region.childElementCount >= 4) region.firstElementChild.remove();
+    region.append(item);
+    setTimeout(() => item.remove(), 4600);
+  }
+  function passwordToggle(input, control) {
+    const set = reveal => {
+      input.type = reveal ? 'text' : 'password';
+      control.textContent = reveal ? '隐藏' : '显示';
+      control.setAttribute('aria-label', reveal ? '隐藏密码' : '显示密码');
+      control.setAttribute('aria-pressed', String(reveal));
+    };
+    control.addEventListener('click', () => set(input.type === 'password'));
+    set(false);
+    return () => set(false);
+  }
+  function applyTheme() {
+    const root = document.documentElement;
+    const preference = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+    const control = get('theme-toggle');
+    let stored;
+    try { stored = localStorage.getItem('desk-theme'); } catch { /* Storage can be disabled. */ }
+    let theme = stored === 'dark' || stored === 'light' ? stored : undefined;
+    function update() {
+      if (theme) root.dataset.theme = theme;
+      else delete root.dataset.theme;
+      if (!control) return;
+      const dark = theme === 'dark' || (!theme && preference?.matches);
+      control.setAttribute('aria-pressed', String(!!dark));
+      control.title = dark ? '切换浅色主题' : '切换深色主题';
+      control.setAttribute('aria-label', control.title);
+      if (control.firstElementChild) control.firstElementChild.textContent = dark ? '☀' : '☾';
+    }
+    control?.addEventListener('click', () => {
+      theme = (theme ?? (preference?.matches ? 'dark' : 'light')) === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('desk-theme', theme); } catch { /* Keep using the in-memory choice. */ }
+      update();
+    });
+    preference?.addEventListener?.('change', update);
+    update();
+  }
+  applyTheme();
+  return { get, element, button, api, report, passwordToggle };
+})();
+`;
+
+export const kvLoginPage = page(
+    '<main class="login-layout"><section class="login-card" aria-labelledby="login-title">' + brand + String.raw`
+<h1 id="login-title">Desk 管理控制台</h1>
+<p>使用主密码登录，管理订阅档案、固化订阅和巡检告警。</p>
 <form id="login-form">
-<input aria-label="Password" id="master-password" type="password" required autocomplete="current-password">
-<button id="login-button" type="submit">→</button></form><pre id="login-status" role="status" aria-live="polite"></pre>
+  <label class="field" for="master-password">主密码</label>
+  <div class="secret-row"><input id="master-password" type="password" required autocomplete="current-password" aria-describedby="login-status">
+  <button type="button" id="login-password-toggle" class="btn-ghost" aria-controls="master-password" aria-pressed="false">显示</button></div>
+  <button id="login-button" class="btn-primary" type="submit">登录控制台</button>
+  <p id="login-status" class="status-line notice-error" role="status" aria-live="polite"></p>
+</form></section></main>
 `, String.raw`
 (() => {
-  const get = id => document.getElementById(id);
+  const { get, api, report, passwordToggle } = desk;
+  const input = get('master-password'), submit = get('login-button');
+  const mask = passwordToggle(input, get('login-password-toggle'));
   get('login-form').addEventListener('submit', async event => {
-    event.preventDefault(); get('login-button').disabled = true; get('login-status').textContent = '正在登录…';
+    event.preventDefault();
+    submit.disabled = true;
+    submit.textContent = '正在登录…';
+    report('login-status', '正在登录…');
     try {
-      const response = await fetch('/desk/login', { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: get('master-password').value }) });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || '登录失败');
-      get('master-password').value = ''; location.reload();
-    } catch (error) { get('login-status').textContent = error.message || '登录失败'; }
-    finally { get('login-button').disabled = false; }
+      await api('/desk/login', 'POST', { password: input.value }, false);
+      input.value = '';
+      mask();
+      location.reload();
+    } catch (error) {
+      report('login-status', error.message || '登录失败', 'error');
+    } finally {
+      submit.disabled = false;
+      submit.textContent = '登录控制台';
+    }
   });
 })();
 `);
 
-export const kvPage = page('订阅管理', String.raw`
-<header><h1>订阅管理</h1><button id="logout-button" type="button">退出登录</button></header>
-<section><h2>新增 / 刷新订阅</h2><form id="fetch-form">
-<label for="name">订阅名</label><input id="name" value="sanyuan" required autocomplete="off">
-<label for="source">临时订阅链接</label><input id="source" type="url" required autocomplete="off" spellcheck="false" placeholder="原样粘贴完整链接">
-<label for="sub-key">订阅专属密码（可选）</label><input id="sub-key" type="password" maxlength="128" autocomplete="new-password" placeholder="留空：新订阅自动生成，已有订阅保持原密码">
-<button id="fetch-button" type="submit">一键抓取固化</button></form><pre id="result" role="status" aria-live="polite"></pre>
-<div id="link-panel" hidden><strong>永久订阅链接</strong><a id="permanent-link" rel="noreferrer"></a><button id="copy-button" type="button">一键复制</button><small id="copy-status" role="status"></small></div></section>
-<section id="subscriptions-panel"><h2>已存订阅</h2><button id="refresh-list" type="button">刷新列表</button><small id="list-status" role="status"></small><div id="subscription-list"></div></section>
-<section><h2>修改主密码</h2><form id="password-form">
-<label for="current-password">当前主密码</label><input id="current-password" type="password" required autocomplete="current-password">
-<label for="new-password">新主密码</label><input id="new-password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
-<label for="confirm-password">确认新密码</label><input id="confirm-password" type="password" required minlength="8" maxlength="128" autocomplete="new-password">
-<button id="password-button" type="submit">更新主密码</button></form><pre id="password-status" role="status" aria-live="polite"></pre></section>
-`, String.raw`
+const snapshotPanel = String.raw`
+<div class="section-heading"><div><h1>固化订阅库</h1><p>保存上游订阅的快照，使用独立密码访问永久链接。</p></div></div>
+<section class="card" aria-labelledby="fetch-title">
+  <div class="card-head"><h2 id="fetch-title">新增 / 刷新单次固化订阅</h2></div>
+  <form id="fetch-form" class="form-grid fetch-grid">
+    <label class="field">订阅名<input id="name" value="sanyuan" required autocomplete="off"></label>
+    <label class="field">临时订阅链接<input id="source" type="url" required autocomplete="off" spellcheck="false" placeholder="粘贴完整链接"></label>
+    <label class="field">订阅专属密码（可选）<input id="sub-key" type="password" maxlength="128" autocomplete="new-password" placeholder="留空则自动生成或沿用"></label>
+    <button id="fetch-button" class="btn-primary" type="submit">一键抓取固化</button>
+  </form>
+  <p id="result" class="status-line" role="status" aria-live="polite"></p>
+  <div id="link-panel" class="permanent" hidden><strong>永久订阅链接</strong><a id="permanent-link" rel="noreferrer"></a>
+    <div class="actions"><button id="copy-button" class="btn-secondary" type="button">复制永久链接</button><small id="copy-status" class="status-line" role="status"></small></div>
+  </div>
+</section>
+<section id="subscriptions-panel" aria-labelledby="snapshot-title">
+  <div class="card-head"><div><h2 id="snapshot-title">已存订阅</h2><p id="list-status" class="status-line" role="status"></p></div>
+  <button id="refresh-list" class="btn-secondary" type="button">刷新列表</button></div>
+  <div id="subscription-list" class="subscription-grid"></div>
+</section>
+`;
+
+const monitorPanel = String.raw`
+<div class="section-heading"><div><h1>监控与安全</h1><p>查看订阅巡检结果，管理通知和登录密码。</p></div></div>
+<section class="card" aria-labelledby="monitor-title">
+  <div class="card-head"><div><h2 id="monitor-title">订阅健康巡检</h2><p>仅统计已启用档案中的已启用槽位。</p></div></div>
+  <div id="status-overview" aria-live="polite"></div>
+  <p id="monitor-status" class="status-line" role="status"></p>
+</section>
+<div class="monitor-grid">
+` + deskAlertsPanel + String.raw`
+<section class="card" aria-labelledby="password-title">
+  <div class="card-head"><div><h2 id="password-title">修改主密码</h2><p>密码更改后，当前会话将自动更新。</p></div></div>
+  <form id="password-form" class="stack">
+    <label class="field">当前主密码<input id="current-password" type="password" required autocomplete="current-password"></label>
+    <label class="field">新主密码<input id="new-password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+    <label class="field">确认新密码<input id="confirm-password" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>
+    <div class="actions"><button id="password-button" class="btn-primary" type="submit">更新主密码</button></div>
+  </form>
+  <p id="password-status" class="status-line" role="status" aria-live="polite"></p>
+</section></div>
+`;
+
+const shell = String.raw`
+<header class="topbar">
+  <div class="layout topbar-inner">
+    <div class="brand">
+` + brand + String.raw`
+      <div><div class="brand-name">Desk 管理控制台</div>
+        <div class="health-strip" id="desk-health" aria-label="全局订阅健康状态">
+          <span class="health-count" data-health="HEALTHY">正常 <b id="health-healthy">–</b></span>
+          <span class="health-count" data-health="WARNING">预警 <b id="health-warning">–</b></span>
+          <span class="health-count" data-health="INVALID">失效 <b id="health-invalid">–</b></span>
+        </div>
+      </div>
+    </div>
+    <nav class="tabs" aria-label="功能分区" role="tablist">
+` + tabButtons + String.raw`
+    </nav>
+    <div class="topbar-actions">
+      <button id="status-refresh" class="btn-secondary" type="button">立即检测</button>
+      <button id="theme-toggle" class="btn-ghost icon-btn" type="button" aria-label="切换主题" aria-pressed="false"><span class="theme-icon" aria-hidden="true">☾</span></button>
+      <button id="logout-button" class="btn-ghost" type="button">退出登录</button>
+    </div>
+  </div>
+</header>
+<main class="layout workspace">
+  <div id="desk-alert-banner" aria-label="订阅巡检告警" role="region" hidden></div>
+  <p id="desk-status" class="status-line" role="status" aria-live="polite"></p>
+` + view('profiles', deskProfilePanel) + view('snapshots', snapshotPanel)
+    + view('rules', deskRulePanel) + view('monitor', monitorPanel) + '</main>';
+
+export const kvPage = page(shell, String.raw`
 (() => {
-  const get = id => document.getElementById(id);
-  const permanentLink = (name, key) => new URL('/assets/' + encodeURIComponent(name) + '.js?v=' + encodeURIComponent(key), 'https://blog.52052009.xyz').href;
-  async function api(path, options = {}) {
-    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', ...options });
-    const data = await response.json();
-    if (!response.ok) {
-      if (response.status === 401) location.reload();
-      throw new Error(data.message || 'HTTP ' + response.status);
+  const { get, element, button, api, report, passwordToggle } = desk;
+  const tabs = Array.from(document.querySelectorAll('[data-desk-tab]'));
+  function selectTab(name, { historyEntry = false, focus = false, scroll = false } = {}) {
+    const selected = tabs.find(tab => tab.dataset.deskTab === name) ?? tabs[0];
+    if (!selected) return;
+    for (const tab of tabs) {
+      const current = tab === selected;
+      tab.setAttribute('aria-selected', String(current));
+      tab.tabIndex = current ? 0 : -1;
+      get(tab.getAttribute('aria-controls')).hidden = !current;
     }
-    return data;
+    if (historyEntry && location.hash !== '#' + selected.dataset.deskTab) history.pushState(null, '', '#' + selected.dataset.deskTab);
+    if (scroll) globalThis.scrollTo?.({ top: 0 });
+    if (focus) selected.focus();
   }
-  const jsonPost = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  const syncTab = () => selectTab(location.hash.slice(1));
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener('click', () => selectTab(tab.dataset.deskTab, { historyEntry: true, scroll: true }));
+    tab.addEventListener('keydown', event => {
+      const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length,
+        Home: 0, End: tabs.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      selectTab(tabs[next].dataset.deskTab, { historyEntry: true, focus: true, scroll: true });
+    });
+  }
+  globalThis.addEventListener('hashchange', syncTab);
+  globalThis.addEventListener('popstate', syncTab);
+  desk.selectTab = selectTab;
+  syncTab();
+
+  const permanentLink = (name, key) => new URL('/assets/' + encodeURIComponent(name) + '.js?v=' + encodeURIComponent(key), 'https://blog.52052009.xyz').href;
+  const formatDate = value => value ? new Date(value).toLocaleString('zh-CN') : '未提供';
+  let lastLink;
+  function showPermanentLink(name, key) {
+    lastLink = { name, key };
+    const anchor = get('permanent-link');
+    anchor.href = anchor.textContent = permanentLink(name, key);
+    get('link-panel').hidden = false;
+  }
+  async function copyLink(name, key, statusId) {
+    if (!key) { report(statusId, '此订阅暂无可复制的访问密码。', 'error'); return; }
+    try {
+      await navigator.clipboard.writeText(permanentLink(name, key));
+      report(statusId, '永久链接已复制。', 'success');
+    } catch {
+      report(statusId, '复制失败，请检查浏览器的剪贴板权限。', 'error');
+    }
+  }
+  function snapshotCard(item) {
+    const card = element('article', '', 'card snapshot-card');
+    card.setAttribute('data-stored-subscription', item.name);
+    const title = element('div', '', 'card-head');
+    title.append(element('h3', item.name), element('span', (item.bytes ?? 0) + ' bytes', 'pill'));
+
+    const quota = element('div', '', 'quota'), quotaRow = element('div', '', 'quota-row');
+    const remaining = item.remainingBytes == null ? '未知' : (item.remainingBytes / 1024 ** 3).toFixed(2) + ' GB';
+    const percent = item.totalBytes > 0 && item.remainingBytes != null ? Math.round(item.remainingBytes / item.totalBytes * 100) : null;
+    quotaRow.append(element('small', '剩余流量'), element('strong', remaining + (percent === null ? '' : ' · ' + percent + '%')));
+    quota.append(quotaRow);
+    if (percent !== null) {
+      const progress = element('progress');
+      progress.max = 100; progress.value = Math.max(0, Math.min(100, percent));
+      progress.setAttribute('aria-label', '剩余流量');
+      quota.append(progress);
+    }
+    const meta = element('div', '', 'snapshot-meta');
+    meta.append(element('span', '到期 · ' + formatDate(item.expiresAt), 'pill'), element('span', '更新 · ' + formatDate(item.updatedAt), 'pill'));
+
+    const label = element('small');
+    const credentials = element('div', '', 'secret-row');
+    const secret = element('input', '', 'secret-value');
+    secret.readOnly = true;
+    secret.autocomplete = 'off';
+    secret.dataset.field = 'snapshot-password';
+    function updateKey() {
+      label.textContent = item.subKey ? '订阅专属密码' : '旧订阅兼容密码';
+      secret.setAttribute('aria-label', label.textContent);
+      secret.value = item.accessKey || '';
+    }
+    updateKey();
+    const toggle = element('button', '', 'btn-ghost');
+    toggle.type = 'button';
+    const mask = passwordToggle(secret, toggle);
+    credentials.append(secret, toggle);
+
+    const change = element('form', '', 'change-inline');
+    change.hidden = true;
+    const next = element('input', '', 'secret-value');
+    next.type = 'password'; next.autocomplete = 'new-password'; next.maxLength = 128; next.required = true;
+    next.placeholder = '输入新的订阅专属密码';
+    next.setAttribute('aria-label', '新的订阅专属密码');
+    const save = element('button', '保存新密码', 'btn-primary');
+    save.type = 'submit';
+    change.append(next, save);
+    change.addEventListener('submit', async event => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        if (!next.value) throw new Error('请填写新的订阅密码。');
+        const data = await api('/desk/sub/' + encodeURIComponent(item.name) + '/password', 'POST', { newPassword: next.value });
+        item.accessKey = data.accessKey; item.subKey = data.subKey;
+        updateKey(); mask(); next.value = ''; change.hidden = true;
+        if (!get('link-panel').hidden && lastLink?.name === item.name) showPermanentLink(item.name, item.accessKey);
+        report('list-status', '密码已更新：' + item.name, 'success');
+        edit.focus();
+      } catch (error) {
+        report('list-status', '修改失败：' + error.message, 'error');
+      } finally { save.disabled = false; }
+    });
+
+    const actions = element('div', '', 'actions');
+    const edit = button('改密', 'ghost', () => {
+      change.hidden = !change.hidden;
+      if (!change.hidden) next.focus();
+    });
+    const remove = button('删除', 'danger', async () => {
+      if (!confirm('确定删除订阅「' + item.name + '」？')) return;
+      remove.disabled = true;
+      try {
+        await api('/desk/sub/' + encodeURIComponent(item.name), 'DELETE');
+        card.remove();
+        if (lastLink?.name === item.name) {
+          lastLink = undefined;
+          get('link-panel').hidden = true;
+        }
+        updateListCount();
+        report('list-status', '已删除：' + item.name, 'success');
+      } catch (error) { report('list-status', '删除失败：' + error.message, 'error'); }
+      finally { remove.disabled = false; }
+    });
+    actions.append(button('复制永久链接', 'secondary', () => copyLink(item.name, item.accessKey, 'list-status')), edit, remove);
+    card.append(title, quota, meta, label, credentials, actions, change);
+    return card;
+  }
+  function updateListCount() {
+    const list = get('subscription-list');
+    const count = list.querySelectorAll('[data-stored-subscription]').length;
+    if (!count) list.replaceChildren(element('p', '暂无固化订阅。可在上方粘贴上游链接保存。', 'hint'));
+    report('list-status', count ? '共 ' + count + ' 个订阅。' : '暂无已存订阅。');
+  }
+  let refreshVersion = 0;
   async function refreshList() {
-    get('refresh-list').disabled = true; get('list-status').textContent = '正在加载…';
+    const version = ++refreshVersion;
+    const control = get('refresh-list');
+    control.disabled = true; report('list-status', '正在加载…');
     try {
       const data = await api('/desk/list');
+      if (version !== refreshVersion) return;
       const items = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-      get('subscription-list').replaceChildren();
-      for (const item of items) {
-        const card = document.createElement('article');
-        const title = document.createElement('strong'); title.textContent = item.name; card.append(title);
-        const detail = document.createElement('small');
-        const remaining = item.remainingBytes == null ? '未知' : (item.remainingBytes / 1024 ** 3).toFixed(2) + ' GB';
-        const expiry = item.expiresAt ? new Date(item.expiresAt).toLocaleString('zh-CN') : '未提供';
-        const updated = item.updatedAt ? new Date(item.updatedAt).toLocaleString('zh-CN') : '未提供';
-        detail.textContent = '大小：' + item.bytes + ' bytes ｜ 剩余：' + remaining + ' ｜ 到期：' + expiry + ' ｜ 更新：' + updated; card.append(detail);
-        const label = document.createElement('small'); label.textContent = item.subKey ? '订阅专属密码' : '旧订阅兼容密码'; card.append(label);
-        const secret = document.createElement('input'); secret.type = 'text'; secret.readOnly = true; secret.value = item.accessKey || ''; card.append(secret);
-        const next = document.createElement('input'); next.type = 'password'; next.autocomplete = 'new-password'; next.maxLength = 128; next.placeholder = '输入新的订阅专属密码'; card.append(next);
-        const actions = document.createElement('div'); actions.className = 'actions';
-        const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制永久链接';
-        copy.addEventListener('click', async () => {
-          try { await navigator.clipboard.writeText(permanentLink(item.name, item.accessKey)); get('list-status').textContent = '已复制：' + item.name; }
-          catch { get('list-status').textContent = '复制失败，请稍后重试。'; }
-        });
-        const change = document.createElement('button'); change.type = 'button'; change.textContent = '修改订阅密码';
-        change.addEventListener('click', async () => {
-          change.disabled = true;
-          try {
-            if (!next.value) throw new Error('请填写新的订阅密码');
-            const data = await api('/desk/sub/' + encodeURIComponent(item.name) + '/password', jsonPost({ newPassword: next.value }));
-            item.accessKey = data.accessKey; item.subKey = data.subKey; secret.value = data.subKey; next.value = ''; label.textContent = '订阅专属密码';
-            get('list-status').textContent = '密码已更新：' + item.name;
-          } catch (error) { get('list-status').textContent = '修改失败：' + error.message; }
-          finally { change.disabled = false; }
-        });
-        const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'danger'; remove.textContent = '删除';
-        remove.addEventListener('click', async () => {
-          if (!confirm('确定删除订阅「' + item.name + '」？')) return;
-          remove.disabled = true;
-          try { await api('/desk/sub/' + encodeURIComponent(item.name), { method: 'DELETE' }); card.remove(); get('list-status').textContent = '已删除：' + item.name; }
-          catch (error) { get('list-status').textContent = '删除失败：' + error.message; }
-          finally { remove.disabled = false; }
-        });
-        actions.append(copy, change, remove); card.append(actions); get('subscription-list').append(card);
-      }
-      get('list-status').textContent = items.length ? '共 ' + items.length + ' 个订阅。' : '暂无已存订阅。';
-    } catch (error) { get('list-status').textContent = '加载失败：' + error.message; }
-    finally { get('refresh-list').disabled = false; }
+      get('subscription-list').replaceChildren(...items.map(snapshotCard));
+      updateListCount();
+      globalThis.dispatchEvent(new Event('desk-snapshots-loaded'));
+    } catch (error) {
+      if (version === refreshVersion) report('list-status', '加载失败：' + error.message, 'error');
+    } finally {
+      if (version === refreshVersion) control.disabled = false;
+    }
   }
-  get('refresh-list').addEventListener('click', refreshList); refreshList();
+  desk.refreshSnapshots = refreshList;
+  get('refresh-list').addEventListener('click', refreshList);
+  refreshList();
   get('fetch-form').addEventListener('submit', async event => {
-    event.preventDefault(); const name = get('name').value.trim(); get('fetch-button').disabled = true;
-    get('result').textContent = '正在抓取…'; get('link-panel').hidden = true; get('copy-status').textContent = '';
+    event.preventDefault();
+    const name = get('name').value.trim();
+    get('fetch-button').disabled = true; get('link-panel').hidden = true;
+    report('result', '正在抓取…'); report('copy-status', '');
     try {
-      const data = await api('/desk/fetch', jsonPost({ name, url: get('source').value.trim(), subKey: get('sub-key').value }));
-      get('result').textContent = '固化成功\n节点数：' + data.nodes + '\n字节数：' + data.bytes;
-      const link = permanentLink(name, data.accessKey); get('permanent-link').href = link; get('permanent-link').textContent = link;
-      get('link-panel').hidden = false; get('sub-key').value = ''; await refreshList();
-    } catch (error) { get('result').textContent = '抓取失败：' + error.message; }
+      const data = await api('/desk/fetch', 'POST', { name, url: get('source').value.trim(), subKey: get('sub-key').value });
+      showPermanentLink(name, data.accessKey);
+      get('sub-key').value = '';
+      report('result', '固化成功 · 节点数：' + data.nodes + ' · ' + data.bytes + ' bytes', 'success');
+      await refreshList();
+    } catch (error) { report('result', '抓取失败：' + error.message, 'error'); }
     finally { get('fetch-button').disabled = false; }
   });
-  get('copy-button').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(get('permanent-link').href); get('copy-status').textContent = '已复制。'; }
-    catch { get('copy-status').textContent = '复制失败，请选中上方链接手动复制。'; }
+  get('copy-button').addEventListener('click', () => {
+    if (lastLink) return copyLink(lastLink.name, lastLink.key, 'copy-status');
   });
   get('logout-button').addEventListener('click', async () => {
-    try { await api('/desk/logout', { method: 'POST' }); location.reload(); }
-    catch (error) { get('list-status').textContent = error.message; }
+    try { await api('/desk/logout', 'POST'); location.reload(); }
+    catch (error) { report('desk-status', error.message, 'error'); }
   });
   get('password-form').addEventListener('submit', async event => {
-    event.preventDefault(); get('password-button').disabled = true;
+    event.preventDefault();
+    get('password-button').disabled = true;
     try {
-      if (get('new-password').value !== get('confirm-password').value) throw new Error('两次新密码不一致');
-      await api('/desk/password', jsonPost({ oldPassword: get('current-password').value, newPassword: get('new-password').value, confirmPassword: get('confirm-password').value }));
+      const newPassword = get('new-password').value, confirmPassword = get('confirm-password').value;
+      if (newPassword !== confirmPassword) throw new Error('两次新密码不一致');
+      await api('/desk/password', 'POST', { oldPassword: get('current-password').value, newPassword, confirmPassword });
       for (const id of ['current-password', 'new-password', 'confirm-password']) get(id).value = '';
-      get('password-status').textContent = '主密码已更新，当前登录已刷新。';
-    } catch (error) { get('password-status').textContent = error.message; }
+      report('password-status', '主密码已更新，当前登录已刷新。', 'success');
+    } catch (error) { report('password-status', error.message, 'error'); }
     finally { get('password-button').disabled = false; }
   });
 })();
-`);
+` + deskProfileScript);

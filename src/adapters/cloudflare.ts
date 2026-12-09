@@ -1,5 +1,6 @@
 import { createApp } from '../app';
 import { createD1Repository } from '../db/factory';
+import { runSubscriptionChecks } from '../services/subscription-status';
 
 /**
  * Cloudflare Worker 入口。
@@ -12,5 +13,8 @@ export default {
         const app = createApp({ repo });
         const boundEnv: Env = { ...env, SHORT_URL_ENABLED: repo !== null };
         return app.fetch(request, boundEnv, ctx);
+    },
+    async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+        await runSubscriptionChecks(env);
     }
 } satisfies ExportedHandler<Env>;

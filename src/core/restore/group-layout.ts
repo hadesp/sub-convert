@@ -1,9 +1,10 @@
 import type { ClashType } from '../../types';
 import type { ProviderPools } from './provider-pools';
+import { HIGH_QUALITY_GROUP } from '../../config';
 
 const regularChoices = [
     '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🇭🇰 香港节点', '🇸🇬 新加坡节点',
-    '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🌐 其他地区', '🐢 低倍率节点',
+    '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🌐 其他地区', HIGH_QUALITY_GROUP, '🐢 低倍率节点',
     '🔥 高倍率节点', '⚖️ 低倍均衡'
 ];
 const aiBusiness = [
@@ -36,7 +37,6 @@ const aliases = new Map([
     ['🤖 AI美国', '🇺🇸 AI美国'], ['🤖 AI台湾', '🇹🇼 AI台湾'], ['🤖 AI香港', '🇭🇰 AI香港'],
     ['🤖 AI其他手动', '🌐 AI其他手动']
 ]);
-const removedGroup = '💎 高质量节点';
 
 export function addNormalProviderGroups(config: ClashType, pools: ProviderPools): void {
     const definitions = [
@@ -63,17 +63,15 @@ export function addNormalProviderGroups(config: ClashType, pools: ProviderPools)
 }
 
 export function normalizePolicyNames(config: ClashType): void {
-    config['proxy-groups'] = config['proxy-groups'].filter(group => group.name !== removedGroup);
     for (const group of config['proxy-groups']) {
         group.name = aliases.get(group.name) ?? group.name;
-        if (group.proxies) group.proxies = [...new Set(group.proxies
-            .filter(name => name !== removedGroup).map(name => aliases.get(name) ?? name))];
+        if (group.proxies) group.proxies = [...new Set(group.proxies.map(name => aliases.get(name) ?? name))];
     }
     config.rules = (config.rules ?? []).map((rule: string) => {
         const fields = rule.split(',');
         const index = fields.at(-1) === 'no-resolve' ? fields.length - 2 : fields.length - 1;
         const target = fields[index];
-        fields[index] = target === removedGroup ? '🚀 手动选择' : aliases.get(target) ?? target;
+        fields[index] = aliases.get(target) ?? target;
         return fields.join(',');
     });
 }

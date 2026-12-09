@@ -6,7 +6,7 @@ import { ClashClient } from '../../../src/core/restore/client/clash';
 import { highMultiplierPattern } from '../../../src/core/parser/subscription';
 
 const lowFilter = String.raw`低倍率|低倍|(?<![A-Za-z\d.])(?:[xX×]\s*)?0?\.0*[1-9]\d*(?![\d.])`;
-const dailyExclude = '(?i:合适下载|baipiaoyes|轻量|小火箭|' + lowFilter + ')';
+const dailyExclude = '(?i:baipiaoyes|轻量|小火箭|' + lowFilter.replace('低倍率|低倍|', '低倍率|低倍|下载|大流量|省流|特惠|福利|') + ')';
 const aiManualFilter = '^(?!.*(?:香港|台湾)).+$';
 const lowMultiplierNames = [
     '[订阅 1] 美国 [0.01]',
@@ -145,7 +145,7 @@ describe('clash restoration daily node pools', () => {
             'empty-fallback': 'REJECT', 'exclude-filter': regionalExclude
         });
         expect(byName('🤖 ChatGPT').use).toBeUndefined();
-        expect(low.filter).toBe(lowFilter);
+        expect(low.filter).toBe('(?:' + lowFilter + ')|下载|大流量|省流|特惠|福利');
         expect(low['exclude-filter']).toBeUndefined();
         expect(result['proxy-providers']['订阅 1']).toMatchObject({
             type: 'http', interval: 14400, 'exclude-filter': '(?i)(官网)',

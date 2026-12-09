@@ -2,89 +2,328 @@ import { describe, expect, it, vi } from 'vitest';
 import { runInNewContext } from 'node:vm';
 import { kvLoginPage, kvPage } from '../../src/page/kv';
 
-function runtime(html = kvPage) {
-    const elements = new Map<string, any>();
-    function element() {
-        return { value: '', textContent: '', hidden: false, disabled: false, children: [] as any[], handlers: {} as Record<string, Function>,
-            addEventListener(event: string, handler: Function) { this.handlers[event] = handler; },
-            append(...items: any[]) { this.children.push(...items); }, replaceChildren(...items: any[]) { this.children = items; }, remove: vi.fn() };
+const upstream = 'https://subscription.example/download?token=fake%2Btoken&flag=clash';
+const profile = {
+    id: 'primary', name: '主档案', enabled: true, headerAuthOnly: true, profileKey: 'profile-test-key',
+    options: { target: 'clash', emoji: 'true' },
+    slots: [
+        { id: 'ai', name: '机场 A', enabled: true, mode: 'auto', url: upstream, interval: 3600 },
+        { id: 'local', name: '机场 B', enabled: true, mode: 'once', storedName: 'fastmao' }
+    ]
+};
+const snapshot = { name: 'fastmao', bytes: 123, remainingBytes: 1024 ** 3, totalBytes: 2 * 1024 ** 3, subKey: 'first-key', accessKey: 'first-key' };
+const alerts = { enabled: false, senderEmail: 'alert@52052009.xyz', recipientEmail: 'a12340478@126.com', remainingPercent: 10, expiryDays: 7, webhookUrl: '' };
+const dashboard = {
+    profiles: [{ id: profile.id, name: profile.name, slots: [
+        { id: 'ai', name: '机场 A', enabled: true, slot: 1, status: { state: 'HEALTHY', reasons: [] } },
+        { id: 'local', name: '机场 B', enabled: true, slot: 2, storedName: 'fastmao',
+            status: { state: 'INVALID', remainingBytes: 0, totalBytes: 2 * 1024 ** 3, reasons: ['流量已耗尽'] } }
+    ] }],
+    alerts: [{ profileId: profile.id, profile: profile.name, slot: '机场 B', state: 'INVALID', reasons: ['流量已耗尽'] }]
+};
+
+const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+
+function runtime(html = kvPage, { hash = '', dark = false, authenticated = true } = {}) {
+    const elements = new Map<string, MockElement>();
+    const pending = new Map<number, { callback: () => unknown; delay: number }>();
+    let timer = 0;
+    class MockElement {
+        value = '';
+        type = '';
+        tag: string;
+        children: MockElement[] = [];
+        dataset: Record<string, string> = {};
+        attributes = new Map<string, string>();
+        hidden = false;
+        disabled = false;
+        checked = false;
+        className = '';
+        content = '';
+        parent?: MockElement;
+        handlers: Record<string, (event: any) => any> = {};
+        focus = vi.fn();
+        scrollIntoView = vi.fn();
+        constructor(tag: string) { this.tag = tag; }
+        set id(value: string) { elements.set(value, this); }
+        set textContent(value: string) { this.content = value; this.replaceChildren(); }
+        get textContent() { return this.content + this.children.map(child => child.textContent).join(''); }
+        get valueAsNumber() { return Number(this.value); }
+        get firstElementChild() { return this.children[0]; }
+        get lastElementChild() { return this.children.at(-1); }
+        get childElementCount() { return this.children.length; }
+        addEventListener(event: string, handler: (event: any) => any) { this.handlers[event] = handler; }
+        setAttribute(name: string, value: string) {
+            this.attributes.set(name, value);
+            if (name.startsWith('data-')) {
+                const key = name.slice(5).replace(/-([a-z])/g, (_match, char) => char.toUpperCase());
+                this.dataset[key] = value;
+            }
+        }
+        getAttribute(name: string) { return this.attributes.get(name); }
+        append(...children: MockElement[]) {
+            for (const child of children) { child.parent = this; this.children.push(child); }
+        }
+        replaceChildren(...children: MockElement[]) {
+            for (const child of this.children) child.parent = undefined;
+            this.children = [];
+            this.append(...children);
+        }
+        remove = vi.fn(() => {
+            if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this);
+        });
+        reportValidity() { return true; }
+        querySelectorAll(selector: string) { return this.children.flatMap(child => find(child, selector)); }
+        querySelector(selector: string) { return this.querySelectorAll(selector)[0]; }
+        trigger(type: string, event = {}) {
+            return this.handlers[type]?.({ preventDefault() {}, target: this, ...event });
+        }
     }
-    for (const match of html.matchAll(/\bid="([^"]+)"/g)) elements.set(match[1], element());
-    if (elements.has('name')) elements.get('name').value = 'sanyuan';
-    const clipboard = { writeText: vi.fn(async () => {}) };
-    const fetch = vi.fn(async (url: string, _options?: any) => Response.json(url === '/desk/list'
-        ? { subscriptions: [] } : { nodes: 2, bytes: 456, accessKey: 'independent-sub-key' }));
-    const location = { origin: 'https://worker.example', reload: vi.fn() };
-    const localStorage = { removeItem: vi.fn() };
+    function find(node: MockElement, selector: string): MockElement[] {
+        const tag = /^[a-z]+/.exec(selector)?.[0];
+        const attr = /\[([\w-]+)(?:="([^"]+)")?\]/.exec(selector);
+        const dataKey = attr?.[1].startsWith('data-') ? attr[1].slice(5).replace(/-([a-z])/g, (_match, char) => char.toUpperCase()) : undefined;
+        const value = dataKey ? node.dataset[dataKey] : attr?.[1] === 'type' ? node.type : attr ? node.getAttribute(attr[1]) : undefined;
+        const match = (!tag || node.tag === tag)
+            && (!selector.startsWith('.') || node.className.split(' ').includes(selector.slice(1)))
+            && (!attr || value !== undefined && (attr[2] === undefined || value === attr[2]))
+            && (!selector.endsWith(':not(:disabled)') || !node.disabled);
+        return [...(match ? [node] : []), ...node.children.flatMap(child => find(child, selector))];
+    }
+    const roots = new Set<MockElement>();
+    for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b([^<>]*\bid="([^"]+)"[^<>]*)>/g)) {
+        const [, tag, attributes, id] = match;
+        const node = new MockElement(tag);
+        node.id = id;
+        node.hidden = /\bhidden\b/.test(attributes);
+        node.type = /\btype="([^"]+)"/.exec(attributes)?.[1] ?? '';
+        node.value = /\bvalue="([^"]+)"/.exec(attributes)?.[1] ?? '';
+        for (const attribute of attributes.matchAll(/([\w-]+)="([^"]+)"/g)) node.setAttribute(attribute[1], attribute[2]);
+        roots.add(node);
+    }
+    const clipboard = { writeText: vi.fn(async (_value: string) => {}) };
+    const responseFor = (url: string, options?: { method?: string; body?: string }) => {
+        if (!authenticated && html === kvPage) return Response.json({ message: '请登录' }, { status: 401 });
+        if (url === '/desk/list') return Response.json({ subscriptions: [snapshot] });
+        if (url === '/desk/profiles' && options?.method === 'GET') return Response.json({ profiles: [profile] });
+        if (url === '/desk/profiles' || url === '/desk/profiles/primary') return Response.json({ id: profile.id });
+        if (url === '/desk/sub-status' || url === '/desk/sub-status/refresh') return Response.json(dashboard);
+        if (url === '/desk/alerts') return options?.method === 'PUT' ? Response.json(JSON.parse(options.body!)) : Response.json(alerts);
+        if (url === '/desk/test-rules') return Response.json({ results: [
+            { name: JSON.parse(options!.body!).nodes[0], matched: ['🐢 低倍率节点'], excluded: ['🇯🇵 AI日本'] }
+        ] });
+        return Response.json({ nodes: 2, bytes: 456, subKey: 'new-key', accessKey: 'independent-sub-key' });
+    };
+    const fetch = vi.fn(async (url: string, options?: any) => responseFor(url, options));
+    const location = { origin: 'https://worker.example', hash, reload: vi.fn() };
+    const history = { pushState: vi.fn((_data, _title, value: string) => { location.hash = value; }) };
+    const localStorage = { getItem: vi.fn(() => null), setItem: vi.fn() };
+    const root = new MockElement('html');
+    const listeners = new Map<string, (() => void)[]>();
+    const document = {
+        documentElement: root,
+        getElementById: (id: string) => elements.get(id) ?? null,
+        createElement: (tag: string) => new MockElement(tag),
+        querySelectorAll: (selector: string) => [...roots].flatMap(node => find(node, selector))
+    };
     const confirm = vi.fn(() => true);
-    runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], { document: { getElementById: (id: string) => elements.get(id), createElement: element },
-        fetch, navigator: { clipboard }, location, localStorage, confirm, URL });
-    return { elements, clipboard, fetch, location, localStorage, confirm };
+    runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
+        document, fetch, navigator: { clipboard }, location, history, localStorage, confirm, URL, Event, crypto, structuredClone,
+        setTimeout(callback: () => unknown, delay: number) { pending.set(++timer, { callback, delay }); return timer; },
+        clearTimeout(handle: number) { pending.delete(handle); },
+        matchMedia: () => ({ matches: dark, addEventListener() {} }),
+        addEventListener(event: string, listener: () => void) {
+            listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+        },
+        dispatchEvent(event: Event) { listeners.get(event.type)?.forEach(listener => listener()); }
+    });
+    const get = (id: string) => elements.get(id)!;
+    const request = (path: string, method: string) => fetch.mock.calls.find(([url, options]) => url === path && options.method === method)?.[1];
+    const runRuleTimer = async () => {
+        for (const [id, task] of pending) if (task.delay === 300) { pending.delete(id); await task.callback(); }
+    };
+    return { get, clipboard, fetch, location, localStorage, root, history, request, runRuleTimer, listeners };
 }
 
-describe('cookie-only KV pages', () => {
-    it('submits the login password once and never persists it to localStorage', async () => {
-        const { elements, fetch, location, localStorage } = runtime(kvLoginPage);
-        elements.get('master-password').value = 'login-test-password';
-        await elements.get('login-form').handlers.submit({ preventDefault() {} });
+describe('cookie-only Desk pages', () => {
+    it('renders a standalone login card and sends the password only to the existing login API', async () => {
+        const { get, fetch, location, localStorage } = runtime(kvLoginPage);
+        expect(kvLoginPage).toContain('Desk 管理控制台');
+        expect(kvLoginPage).not.toContain('id="subscription-list"');
+        expect(get('master-password').type).toBe('password');
+        get('login-password-toggle').trigger('click');
+        expect(get('master-password').type).toBe('text');
+        expect(get('login-password-toggle').getAttribute('aria-pressed')).toBe('true');
+        get('master-password').value = 'login-test-password';
+        await get('login-form').trigger('submit');
         const [url, options] = fetch.mock.calls[0];
         expect(url).toBe('/desk/login');
         expect(options.credentials).toBe('same-origin');
         expect(JSON.parse(options.body)).toEqual({ password: 'login-test-password' });
-        expect(elements.get('master-password').value).toBe('');
+        expect(get('master-password').value).toBe('');
+        expect(get('master-password').type).toBe('password');
         expect(location.reload).toHaveBeenCalledOnce();
-        expect(localStorage.removeItem).not.toHaveBeenCalled();
-        expect(kvLoginPage).not.toContain('id="subscription-list"');
+        expect(localStorage.setItem).not.toHaveBeenCalled();
+    });
+
+    it('displays a rejected password without auto-reloading the login page', async () => {
+        const { get, fetch, location } = runtime(kvLoginPage);
+        fetch.mockResolvedValueOnce(Response.json({ message: '主密码错误。' }, { status: 401 }));
+        await get('login-form').trigger('submit');
+        expect(get('login-status').textContent).toBe('主密码错误。');
+        expect(get('desk-toasts').firstElementChild.dataset.tone).toBe('error');
+        expect(location.reload).not.toHaveBeenCalled();
+    });
+
+    it('restores hash tabs, supports keyboard navigation and persists only the theme choice', async () => {
+        const { get, history, location, listeners, localStorage, root } = runtime(kvPage, { hash: '#rules', dark: true });
+        await settle();
+        expect(get('view-profiles').hidden).toBe(true);
+        expect(get('view-rules').hidden).toBe(false);
+        expect(get('tab-rules').getAttribute('aria-selected')).toBe('true');
+        get('tab-rules').trigger('keydown', { key: 'ArrowRight' });
+        expect(get('view-monitor').hidden).toBe(false);
+        expect(get('tab-monitor').focus).toHaveBeenCalled();
+        expect(history.pushState).toHaveBeenCalledWith(null, '', '#monitor');
+        location.hash = '#snapshots';
+        listeners.get('popstate')?.[0]();
+        expect(get('view-snapshots').hidden).toBe(false);
+        get('theme-toggle').trigger('click');
+        expect(root.dataset.theme).toBe('light');
+        expect(localStorage.setItem).toHaveBeenCalledExactlyOnceWith('desk-theme', 'light');
+    });
+
+    it('keeps API credentials same-origin and reloads a stale admin session only once', async () => {
+        const { fetch, location } = runtime(kvPage, { authenticated: false });
+        await settle();
+        expect(fetch.mock.calls.every(([url, options]) => url.startsWith('/desk/') && options.credentials === 'same-origin')).toBe(true);
+        expect(location.reload).toHaveBeenCalledOnce();
     });
 
     it('preserves a pasted URL exactly, creates a password-specific link and copies it', async () => {
-        const { elements, fetch, clipboard } = runtime();
-        const source = 'https://subscription.example/download?token=fake%2Btoken&flag=clash';
-        elements.get('source').value = source;
-        elements.get('sub-key').value = 'custom-sub-key';
-        await elements.get('fetch-form').handlers.submit({ preventDefault() {} });
-        const [, options] = fetch.mock.calls.find(([url]) => url === '/desk/fetch')!;
-        expect(JSON.parse(options.body)).toEqual({ name: 'sanyuan', url: source, subKey: 'custom-sub-key' });
+        const { get, request, clipboard } = runtime();
+        await settle();
+        get('source').value = upstream;
+        get('sub-key').value = 'custom-sub-key';
+        await get('fetch-form').trigger('submit');
+        const options = request('/desk/fetch', 'POST');
+        expect(JSON.parse(options.body)).toEqual({ name: 'sanyuan', url: upstream, subKey: 'custom-sub-key' });
         expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
         expect(options.credentials).toBe('same-origin');
-        expect(elements.get('result').textContent).toContain('节点数：2');
-        expect(elements.get('permanent-link').href).toBe('https://blog.52052009.xyz/assets/sanyuan.js?v=independent-sub-key');
-        await elements.get('copy-button').handlers.click();
-        expect(clipboard.writeText).toHaveBeenCalledWith(elements.get('permanent-link').href);
+        expect(get('result').textContent).toContain('节点数：2');
+        expect((get('permanent-link') as any).href).toBe('https://blog.52052009.xyz/assets/sanyuan.js?v=independent-sub-key');
+        await get('copy-button').trigger('click');
+        expect(clipboard.writeText).toHaveBeenCalledWith((get('permanent-link') as any).href);
     });
 
-    it('shows subscription passwords, changes one and uses the new key for copy and authenticated deletion', async () => {
-        const { elements, fetch, clipboard } = runtime();
-        fetch.mockImplementation(async (url: string) => Response.json(url === '/desk/list'
-            ? { subscriptions: [{ name: 'fastmao', bytes: 123, remainingBytes: 1024 ** 3, subKey: 'first-key', accessKey: 'first-key' }] }
-            : { subKey: 'new-key', accessKey: 'new-key', deleted: true }));
-        await elements.get('refresh-list').handlers.click();
-        const card = elements.get('subscription-list').children[0];
-        expect(card.children[1].textContent).toContain('1.00 GB');
-        expect(card.children[3].value).toBe('first-key');
-        card.children[4].value = 'new-key';
-        const [copy, change, remove] = card.children[5].children;
-        await change.handlers.click();
-        expect(card.children[3].value).toBe('new-key');
-        await copy.handlers.click();
-        expect(clipboard.writeText).toHaveBeenCalledWith('https://blog.52052009.xyz/assets/fastmao.js?v=new-key');
-        await remove.handlers.click();
-        expect(fetch).toHaveBeenCalledWith('/desk/sub/fastmao', expect.objectContaining({ method: 'DELETE', credentials: 'same-origin' }));
+    it('masks stored passwords, allows reveal and rotation, and copies only the current link', async () => {
+        const { get, request, clipboard } = runtime();
+        await settle();
+        const card = get('subscription-list').querySelector('[data-stored-subscription="fastmao"]');
+        expect(card.textContent).toContain('1.00 GB');
+        expect(card.querySelector('progress')?.getAttribute('aria-label')).toBe('剩余流量');
+        const secret = card.querySelector('[data-field="snapshot-password"]');
+        expect(secret.value).toBe('first-key');
+        expect(secret.type).toBe('password');
+        secret.parent.children[1].trigger('click');
+        expect(secret.type).toBe('text');
+        const change = card.querySelector('form');
+        const actions = card.querySelector('.actions');
+        const [copy, edit, remove] = actions.children;
+        edit.trigger('click');
+        expect(change.hidden).toBe(false);
+        change.querySelector('input').value = 'new-key';
+        await change.trigger('submit');
+        expect(JSON.parse(request('/desk/sub/fastmao/password', 'POST').body)).toEqual({ newPassword: 'new-key' });
+        expect(secret.value).toBe('independent-sub-key');
+        expect(secret.type).toBe('password');
+        await copy.trigger('click');
+        expect(clipboard.writeText).toHaveBeenCalledWith('https://blog.52052009.xyz/assets/fastmao.js?v=independent-sub-key');
+        await remove.trigger('click');
+        expect(request('/desk/sub/fastmao', 'DELETE').credentials).toBe('same-origin');
         expect(card.remove).toHaveBeenCalledOnce();
     });
 
-    it('validates master confirmation, submits password changes and provides logout', async () => {
-        const { elements, fetch, location } = runtime();
-        elements.get('current-password').value = 'old-master'; elements.get('new-password').value = 'new-master'; elements.get('confirm-password').value = 'mismatch';
-        await elements.get('password-form').handlers.submit({ preventDefault() {} });
-        expect(elements.get('password-status').textContent).toContain('不一致');
-        expect(fetch.mock.calls.some(([url]) => url === '/desk/password')).toBe(false);
-        elements.get('confirm-password').value = 'new-master';
-        await elements.get('password-form').handlers.submit({ preventDefault() {} });
-        const [, options] = fetch.mock.calls.find(([url]) => url === '/desk/password')!;
-        expect(JSON.parse(options.body)).toEqual({ oldPassword: 'old-master', newPassword: 'new-master', confirmPassword: 'new-master' });
-        expect(elements.get('current-password').value).toBe('');
-        await elements.get('logout-button').handlers.click();
+    it('copies profile-only credentials, keeps slot order in the payload and paints monitor health', async () => {
+        const { get, request, clipboard, history } = runtime();
+        await settle();
+        expect(get('view-profiles').hidden).toBe(false);
+        expect(get('profile-select').value).toBe('primary');
+        expect(get('profile-nav').firstElementChild.textContent).toContain('2 槽位');
+        expect(get('profile-panel').hidden).toBe(false);
+        expect(get('profile-message').textContent).toBe('');
+        await get('profile-copy').trigger('click');
+        await get('header-copy').trigger('click');
+        expect(clipboard.writeText.mock.calls).toEqual([['https://worker.example/sub/profile/primary'], ['X-Key: profile-test-key']]);
+        const slots = get('profile-slots');
+        expect(slots.firstElementChild.querySelector('[data-role="ai"]').textContent).toBe('AI 池');
+        expect(slots.lastElementChild.querySelector('[data-health="INVALID"]').textContent).toContain('失效');
+        slots.lastElementChild.querySelector('[data-slot-action="up"]').trigger('click');
+        expect(slots.firstElementChild.dataset.slotId).toBe('local');
+        await get('profile-editor').trigger('submit');
+        const payload = JSON.parse(request('/desk/profiles/primary', 'PUT').body);
+        expect(payload.options).toMatchObject({ target: 'clash', emoji: 'true' });
+        expect(payload.slots.map((slot: { id: string }) => slot.id)).toEqual(['local', 'ai']);
+        expect(payload.slots[0]).toEqual(profile.slots[1]);
+        expect(get('desk-alert-banner').dataset.health).toBe('INVALID');
+        expect(get('health-invalid').textContent).toBe('1');
+        get('desk-alert-banner').querySelector('button').trigger('click');
+        expect(history.pushState).toHaveBeenCalledWith(null, '', '#monitor');
+        expect(get('view-monitor').hidden).toBe(false);
+        await get('status-refresh').trigger('click');
+        expect(request('/desk/sub-status/refresh', 'POST')).toBeTruthy();
+    });
+
+    it('associates once slots without persisting the temporary upstream URL in the profile', async () => {
+        const { get, request } = runtime();
+        await settle();
+        const once = get('profile-slots').lastElementChild;
+        const fields = once.querySelector('.slot-fields');
+        const source = fields.querySelector('input[type="url"]');
+        source.value = upstream;
+        source.trigger('input');
+        await once.querySelector('.slot-bottom').querySelector('button').trigger('click');
+        expect(JSON.parse(request('/desk/profiles/capture', 'POST').body)).toEqual({ storedName: 'fastmao', url: upstream });
+        expect(source.value).toBe('');
+        await get('profile-editor').trigger('submit');
+        const payload = JSON.parse(request('/desk/profiles/primary', 'PUT').body);
+        expect(payload.slots[1]).toEqual(profile.slots[1]);
+    });
+
+    it('debounces rule requests, renders expandable result groups and clears the preview', async () => {
+        const { get, request, runRuleTimer } = runtime();
+        await settle();
+        get('rule-examples').trigger('click');
+        expect(request('/desk/test-rules', 'POST')).toBeUndefined();
+        await runRuleTimer();
+        expect(JSON.parse(request('/desk/test-rules', 'POST').body).nodes).toHaveLength(3);
+        const result = get('rule-result').firstElementChild;
+        expect(result.querySelector('[data-match="true"]').textContent).toContain('低倍率节点');
+        expect(result.querySelector('details').textContent).toContain('AI日本');
+        get('rule-clear').trigger('click');
+        expect(get('rule-result').childElementCount).toBe(0);
+    });
+
+    it('saves alert settings, sends the test only on click, and keeps master-password and logout API contracts', async () => {
+        const { get, request, location } = runtime();
+        await settle();
+        get('alert-enabled').checked = true;
+        await get('alert-settings').trigger('submit');
+        expect(JSON.parse(request('/desk/alerts', 'PUT').body)).toEqual({ ...alerts, enabled: true });
+        expect(request('/desk/alerts/test', 'POST')).toBeUndefined();
+        await get('alert-test').trigger('click');
+        expect(request('/desk/alerts/test', 'POST').credentials).toBe('same-origin');
+        expect(get('alert-message').textContent).toContain('发送测试邮件');
+        get('current-password').value = 'old-master'; get('new-password').value = 'new-master'; get('confirm-password').value = 'mismatch';
+        await get('password-form').trigger('submit');
+        expect(get('password-status').textContent).toContain('不一致');
+        expect(request('/desk/password', 'POST')).toBeUndefined();
+        get('confirm-password').value = 'new-master';
+        await get('password-form').trigger('submit');
+        expect(JSON.parse(request('/desk/password', 'POST').body)).toEqual({ oldPassword: 'old-master', newPassword: 'new-master', confirmPassword: 'new-master' });
+        expect(get('current-password').value).toBe('');
+        await get('logout-button').trigger('click');
+        expect(request('/desk/logout', 'POST')).toBeTruthy();
         expect(location.reload).toHaveBeenCalledOnce();
     });
 });

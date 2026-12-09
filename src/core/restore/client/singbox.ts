@@ -34,8 +34,8 @@ export class SingboxClient {
                     outbound.outbounds = this.updateOutbouns(outbound.outbounds);
                 }
                 result.push(outbound);
-            } catch (error: any) {
-                console.warn(`Restore outbounds failed: ${error.message || error}, function trace: ${error.stack}`);
+            } catch {
+                console.warn('[sub-convert] failed to restore a Sing-box outbound');
                 continue;
             }
         }

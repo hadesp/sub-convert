@@ -15,5 +15,7 @@ interface Env {
     SHORT_URL_KEY?: string;
     ADMIN_KEY?: string;
     SUB_KV?: KVNamespace;
+    ALERT_WEBHOOK_URL?: string;
+    EMAIL?: import('./src/bindings').AppEnv['EMAIL'];
 }
 

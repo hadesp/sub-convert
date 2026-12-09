@@ -38,7 +38,7 @@ describe('KV subscription routes', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('Content-Type')).toContain('text/html');
         expect(response.headers.get('Cache-Control')).toBe('no-store');
-        expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+        expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
         const body = await response.text();
         expect(body.match(/<input /g)).toHaveLength(1);
         expect(body).toContain('id="master-password"');

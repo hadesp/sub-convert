@@ -1,9 +1,31 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import type { ClashType } from '../src/types';
 import { DEFAULT_CONFIG } from '../src/config';
-import { Confuse } from '../src/core/confuse';
+import { completePublicBase, Confuse } from '../src/core/confuse';
 import { publicCacheKey, readPublicCache, writePublicCache } from '../src/core/confuse/public-cache';
 
 const entries = new Map<string, Response>();
+const fullIniPath = process.argv[2];
+if (fullIniPath) {
+    const ini = readFileSync(fullIniPath, 'utf8');
+    const definitions = [...ini.matchAll(/^custom_proxy_group=([^`\r\n]+)`([^`\r\n]+)`([^\r\n]+)/gm)];
+    const groups = definitions.map(([, name, type]) => ({ name, type }));
+    const [, , qualityType, qualityOptions] = definitions.find(([, name]) => name === '💎 高质量节点')!;
+    assert.equal(qualityType, 'select');
+    assert.equal(qualityOptions.split('`').length, 1);
+    const nativeRules = [...ini.matchAll(/^ruleset=([^,]+),\[\]([^\r\n]+)/gm)].map(([, target, rule]) => {
+        if (rule.trim() === 'FINAL') return `MATCH,${target}`;
+        const fields = rule.trim().split(',');
+        fields.splice(fields.at(-1) === 'no-resolve' ? fields.length - 1 : fields.length, 0, target);
+        return fields.join(',');
+    });
+    const base = { proxies: [], 'proxy-groups': groups, rules: nativeRules } as ClashType;
+    assert.ok(completePublicBase(ini, base));
+    groups.find(group => group.name === '💎 高质量节点')!.type = 'url-test';
+    assert.equal(completePublicBase(ini, base), false);
+    console.log('Full INI select group and native rules pass public-base validation.');
+}
 const originalNow = Date.now;
 const originalFetch = globalThis.fetch;
 const originalCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
@@ -16,7 +38,7 @@ Object.defineProperty(globalThis, 'caches', { configurable: true, value: { defau
 Date.now = () => now;
 try {
     const key = await publicCacheKey('https://worker.example', 'template', 'public-template');
-    assert.match(key, /\/v2\/template\/[0-9a-f]{64}$/);
+    assert.match(key, /\/v3\/template\/[0-9a-f]{64}$/);
     assert.equal(await readPublicCache(key), undefined);
     await writePublicCache(key, 'fresh public configuration');
     assert.equal(await readPublicCache(key), 'fresh public configuration');

@@ -1,4 +1,5 @@
 import type { IUrlRepository } from './db/types';
+import type { AlertMessage } from './services/subscription-alerts';
 
 /**
  * AppEnv 统一 Cloudflare Worker Bindings 与 Node.js process.env 的形态。
@@ -18,6 +19,8 @@ export interface AppEnv {
     /** 短链管理页访问密钥；未配置时禁止进入管理页 */
     SHORT_URL_KEY?: string;
     ADMIN_KEY?: string;
+    ALERT_WEBHOOK_URL?: string;
+    EMAIL?: { send(message: AlertMessage): Promise<unknown> };
     SUB_KV?: KVNamespace;
 }
 

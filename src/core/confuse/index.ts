@@ -1,25 +1,47 @@
 import { base64Encode } from 'cloudflare-tools';
 import type { ClashType, SingboxType, V2RayType, VpsMap } from '../../types';
 import { HTTPException } from 'hono/http-exception';
-import { AI_MANUAL_GROUP, DEFAULT_CONFIG } from '../../config';
+import { AI_MANUAL_GROUP, DEFAULT_CONFIG, HIGH_QUALITY_GROUP } from '../../config';
+import { getMasterKey, headerKey, matchesKey } from '../../shared/kvAuth';
 import { Parser } from '../parser';
-import { downloadSubscription } from '../parser/subscription';
+import { downloadSubscription, type SubscriptionSource } from '../parser/subscription';
 import { ClashClient } from './client/clash';
 import { SingboxClient } from './client/singbox';
 import { V2RayClient } from './client/v2ray';
-import { publicCacheKey, readPublicCache, writePublicCache, readPublicBase, writePublicBase, type CachedPublicBase } from './public-cache';
+import { publicCacheKey, readPublicCache, writePublicCache, readPublicBase, writePublicBase, readColdBase, writeColdBase, templateDigest, type CachedPublicBase } from './public-cache';
 
+type CacheStatus = 'HIT' | 'MISS' | 'STALE' | 'KV-FALLBACK' | 'BYPASS';
+
+const privateParams = ['refresh', 'key', 'token', 'v'];
 const publicFlags = new Set(['new_name', 'emoji', 'list', 'sort', 'udp',
     'scv', 'append_type', 'fdn', 'expand', 'classic', 'insert']);
 
-function completePublicBase(ini: string, config: ClashType): boolean {
+export function readGroupFilters(ini: string): Map<string, string> {
+    const filters = new Map<string, string>();
+    for (const line of ini.split(/\r?\n/)) {
+        if (!line.startsWith('custom_proxy_group=')) continue;
+        const [name, type, ...options] = line.slice('custom_proxy_group='.length).split('`');
+        const isFilteredSelect = type === 'select' && (name === AI_MANUAL_GROUP || name === HIGH_QUALITY_GROUP);
+        if (type !== 'url-test' && !isFilteredSelect) continue;
+        const filter = isFilteredSelect ? options.find(option => option && !option.startsWith('[]')) : options[0];
+        if (filter && !filter.startsWith('[]')) filters.set(name, filter);
+    }
+    return filters;
+}
+
+function looksLikePublicTemplate(ini: string) {
+    return /^custom_proxy_group=[^`\r\n]+`[^`\r\n]+`.+/m.test(ini) && /^ruleset=[^,\r\n]+,.+/m.test(ini);
+}
+
+export function completePublicBase(ini: string, config: ClashType): boolean {
     if (config.proxies.length || Object.keys(config['proxy-providers'] ?? {}).length
         || !Array.isArray(config.rules) || !config.rules.length || !config.rules.every(rule => typeof rule === 'string')) return false;
     const groups = new Map(config['proxy-groups'].map(group => [group.name, group.type]));
     const lines = ini.split(/\r?\n/);
     const definitions = lines.filter(line => line.startsWith('custom_proxy_group='));
     if (!definitions.length || !definitions.every(line => {
-        const [name, type] = line.slice('custom_proxy_group='.length).split('`');
+        const [name, type, ...options] = line.slice('custom_proxy_group='.length).split('`');
+        if (name === HIGH_QUALITY_GROUP && (type !== 'select' || options.length !== 1 || !options[0] || options[0].startsWith('[]'))) return false;
         return !!type && groups.get(name) === type;
     })) return false;
     // Verify the native rules survived conversion in the same order. Remote
@@ -46,10 +68,13 @@ function completePublicBase(ini: string, config: ClashType): boolean {
 export class Confuse {
     private urls: string[] = [];
     private baseCacheKey?: string;
+    private templateCacheKey?: string;
     private cachedBase?: CachedPublicBase;
     private currentIni?: string;
-    private templateUnavailable = false;
-    private vps: string[] = [];
+    private effectiveDigest?: string;
+    private cacheStatus: CacheStatus = 'BYPASS';
+    private forcedRefresh = false;
+    private fallbackConfig?: ClashType;
 
     private chunkCount: number = Number(DEFAULT_CONFIG.CHUNK_COUNT);
     private backend: string = DEFAULT_CONFIG.BACKEND;
@@ -58,24 +83,30 @@ export class Confuse {
 
     private clashClient: ClashClient = new ClashClient();
     private singboxClient: SingboxClient = new SingboxClient();
-    private v2rayClient: V2RayClient = new V2RayClient(this.vps);
+    private v2rayClient: V2RayClient = new V2RayClient();
 
-    constructor(env: Env) {
+    constructor(private readonly env: Env, private readonly defer?: (promise: Promise<void>) => void) {
         this.chunkCount = Number(env.CHUNK_COUNT ?? DEFAULT_CONFIG.CHUNK_COUNT);
         this.backend = env.BACKEND ?? DEFAULT_CONFIG.BACKEND;
         this.remoteConfig = env.REMOTE_CONFIG || DEFAULT_CONFIG.REMOTE_CONFIG;
         this.parser = null;
     }
 
-    public async setSubUrls(request: Request): Promise<void> {
+    public async setSubUrls(request: Request, sources?: readonly SubscriptionSource[]): Promise<void> {
         const requestUrl = new URL(request.url);
         const { searchParams } = requestUrl;
         this.baseCacheKey = undefined;
+        this.templateCacheKey = undefined;
         this.cachedBase = undefined;
         this.currentIni = undefined;
-        this.templateUnavailable = false;
+        this.effectiveDigest = undefined;
+        this.fallbackConfig = undefined;
+        this.cacheStatus = 'BYPASS';
+        this.urls = [];
+        const refreshKey = searchParams.get('refresh') === '1' ? headerKey(request.headers) : '';
+        this.forcedRefresh = !!refreshKey && matchesKey(refreshKey, await getMasterKey(this.env));
         const vpsUrl = searchParams.get('url');
-        if (!vpsUrl?.trim()) {
+        if (!(sources?.length || vpsUrl?.trim())) {
             throw new HTTPException(400, { message: 'Missing subscription url' });
         }
         const protocol = searchParams.get('protocol');
@@ -84,13 +115,12 @@ export class Confuse {
 
         // A share link's display name can contain spaces. Split horizontal
         // whitespace only when another URI follows, after the outer query decode.
-        const vps = vpsUrl.split(/[|\r\n]+|[^\S\r\n]+(?=[a-z][a-z\d+.-]*:\/\/)/i)
+        const vps = sources?.map(source => source.url) ?? vpsUrl!.split(/[|\r\n]+|[^\S\r\n]+(?=[a-z][a-z\d+.-]*:\/\/)/i)
             .map(input => input.trim()).filter(Boolean);
         this.parser = new Parser(vps, [], protocol, exclude, searchParams.get('include'), ['clash', 'clashr'].includes(searchParams.get('target') ?? ''));
         this.parser.providerUserAgent = request.headers.get('User-Agent');
-        this.vps = vps;
 
-        await this.parser.parse(vps);
+        await this.parser.parse(vps, sources);
 
         let backendTemplate: string | undefined;
         if (this.parser.directProviders.length) {
@@ -102,7 +132,7 @@ export class Confuse {
             // URL and node filters never leave this process as part of cache data or keys.
             if (!this.parser.urls.length && this.backend === DEFAULT_CONFIG.BACKEND) {
                 const options = new URLSearchParams(searchParams);
-                for (const key of ['url', 'config', 'include', 'exclude']) options.delete(key);
+                for (const key of ['url', 'config', 'include', 'exclude', ...privateParams]) options.delete(key);
                 if ([...options].every(([key, value]) => key === 'target'
                     ? value === 'clash' || value === 'clashr'
                     : publicFlags.has(key) && /^(true|false)$/.test(value))) {
@@ -110,32 +140,58 @@ export class Confuse {
                     this.baseCacheKey = await publicCacheKey(requestUrl.origin, 'base-pair',
                         JSON.stringify([this.backend, template, options.toString()]));
                     this.cachedBase = await readPublicBase(this.baseCacheKey);
+                    this.cacheStatus = this.forcedRefresh ? 'BYPASS' : 'MISS';
+                    if (!this.forcedRefresh && this.cachedBase && Date.now() < this.cachedBase.freshUntil) {
+                        this.cacheStatus = 'HIT';
+                        this.effectiveDigest = await templateDigest(this.cachedBase.ini);
+                        this.applyGroupFilters(this.cachedBase.ini);
+                        this.fallbackConfig = this.cachedBase.config;
+                        return;
+                    }
                 }
             }
             let ini: string;
+            let invalid = false;
             try {
-                const key = await publicCacheKey(requestUrl.origin, 'template', template);
-                const cached = await readPublicCache(key);
-                ini = cached ?? await downloadSubscription(template);
-                if (!/^custom_proxy_group=[^`\r\n]+`[^`\r\n]+`.+/m.test(ini) || !/^ruleset=[^,\r\n]+,.+/m.test(ini)) {
+                this.templateCacheKey = await publicCacheKey(requestUrl.origin, 'template', template);
+                const cached = this.forcedRefresh ? undefined : await readPublicCache(this.templateCacheKey);
+                ini = cached ?? await downloadSubscription(template, undefined, this.forcedRefresh ? 'no-store' : undefined);
+                if (!looksLikePublicTemplate(ini)) {
+                    invalid = true;
                     throw new Error('Invalid public template');
                 }
-                if (!cached) await writePublicCache(key, ini);
+                if (!cached && !this.baseCacheKey) await writePublicCache(this.templateCacheKey, ini);
             }
             catch {
-                if (!this.cachedBase || Date.now() >= this.cachedBase.expiresAt) {
-                    throw new HTTPException(502, { message: 'Failed to load Full INI group filters' });
-                }
-                ini = this.cachedBase.ini;
-                this.templateUnavailable = true;
+                this.fallbackConfig = await this.useFallback(invalid);
+                if (this.fallbackConfig) return;
+                throw new HTTPException(502, { message: 'Failed to load Full INI group filters' });
             }
             this.currentIni = ini;
-            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ini));
-            const version = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+            this.effectiveDigest = await templateDigest(ini);
             const versionedTemplate = new URL(template);
-            versionedTemplate.searchParams.set('revision', version);
+            versionedTemplate.searchParams.set('revision', this.effectiveDigest);
             backendTemplate = versionedTemplate.toString();
             this.applyGroupFilters(ini);
+        } else if (['clash', 'clashr', 'singbox'].includes(searchParams.get('target') ?? '')
+            && (searchParams.get('config') || this.remoteConfig) === DEFAULT_CONFIG.REMOTE_CONFIG) {
+            // Keep inline conversion available during a raw-template outage. Only attach
+            // a fingerprint when we have the actual INI and request its revision.
+            const template = DEFAULT_CONFIG.REMOTE_CONFIG;
+            const key = await publicCacheKey(requestUrl.origin, 'inline-template', template);
+            const validatedKey = await publicCacheKey(requestUrl.origin, 'template', template);
+            const cached = this.forcedRefresh ? undefined : await readPublicCache(validatedKey) ?? await readPublicCache(key);
+            try {
+                const ini = cached ?? await downloadSubscription(template, undefined, this.forcedRefresh ? 'no-store' : undefined);
+                if (looksLikePublicTemplate(ini)) {
+                    this.effectiveDigest = await templateDigest(ini);
+                    this.cacheStatus = this.forcedRefresh ? 'BYPASS' : cached ? 'HIT' : 'MISS';
+                    const versioned = new URL(template);
+                    versioned.searchParams.set('revision', this.effectiveDigest);
+                    backendTemplate = versioned.href;
+                    if (!cached) await writePublicCache(key, ini);
+                }
+            } catch { /* The existing backend path may still have a usable copy. */ }
         }
 
         const makeUrl = (nodes: string[]) => {
@@ -145,6 +201,7 @@ export class Confuse {
             // Count and apply filters once on original names, not on UUID markers.
             searchParams.delete('include');
             searchParams.delete('exclude');
+            for (const key of privateParams) searchParams.delete(key);
             if (backendTemplate) {
                 searchParams.set('config', backendTemplate);
             } else if (!searchParams.get('config')) {
@@ -182,19 +239,19 @@ export class Confuse {
     }
 
     public async getClashConfig(): Promise<ClashType> {
+        if (this.fallbackConfig) return this.fallbackConfig;
         const previous = this.cachedBase;
-        if (this.templateUnavailable) {
-            if (previous && Date.now() < previous.expiresAt) return previous.config;
-            throw new HTTPException(502, { message: 'Failed to load Full INI group filters' });
+        if (!this.forcedRefresh && previous && previous.ini === this.currentIni && Date.now() < previous.freshUntil) {
+            this.cacheStatus = 'HIT';
+            return previous.config;
         }
-        if (previous && previous.ini === this.currentIni && Date.now() < previous.freshUntil) return previous.config;
         let config: ClashType;
         try {
             config = await this.clashClient.getConfig(this.urls);
         } catch (error) {
-            if (!previous || Date.now() >= previous.expiresAt) throw error;
-            this.applyGroupFilters(previous.ini);
-            return previous.config;
+            const fallback = await this.useFallback();
+            if (fallback) return fallback;
+            throw error;
         }
         if (this.parser?.directProviders.length && !this.parser.vpsMap.size) {
             const seeds = new Set(config.proxies.map(proxy => proxy.name));
@@ -204,27 +261,41 @@ export class Confuse {
             config.proxies = [];
             if (this.baseCacheKey && this.currentIni) {
                 if (completePublicBase(this.currentIni, config)) {
-                    await writePublicBase(this.baseCacheKey, { ini: this.currentIni, config });
-                } else if (previous && Date.now() < previous.expiresAt) {
-                    this.applyGroupFilters(previous.ini);
-                    return previous.config;
+                    const base = { ini: this.currentIni, config };
+                    await Promise.all([
+                        writePublicBase(this.baseCacheKey, base),
+                        this.templateCacheKey && writePublicCache(this.templateCacheKey, this.currentIni)
+                    ]);
+                    if (this.env.SUB_KV) {
+                        const persist = writeColdBase(this.env.SUB_KV, this.baseCacheKey, base, this.effectiveDigest!);
+                        if (this.defer) this.defer(persist);
+                        else await persist;
+                    }
+                } else {
+                    const fallback = await this.useFallback(true);
+                    if (fallback) return fallback;
+                    throw new HTTPException(502, { message: 'Incomplete Full INI conversion' });
                 }
             }
         }
         return config;
     }
 
+    private async useFallback(preferCold = false): Promise<ClashType | undefined> {
+        if (!this.baseCacheKey) return;
+        const previous = this.cachedBase;
+        const edge = previous && Date.now() < previous.expiresAt && completePublicBase(previous.ini, previous.config) ? previous : undefined;
+        const cold = preferCold || !edge ? await readColdBase(this.env.SUB_KV, this.baseCacheKey) : undefined;
+        const base = cold && completePublicBase(cold.ini, cold.config) ? cold : edge;
+        if (!base) return;
+        this.cacheStatus = base === edge ? 'STALE' : 'KV-FALLBACK';
+        this.effectiveDigest = await templateDigest(base.ini);
+        this.applyGroupFilters(base.ini);
+        return base.config;
+    }
+
     private applyGroupFilters(ini: string): void {
-        const filters = this.parser!.regionFilters;
-        filters.clear();
-        for (const line of ini.split(/\r?\n/)) {
-            if (!line.startsWith('custom_proxy_group=')) continue;
-            const [name, type, ...options] = line.slice('custom_proxy_group='.length).split('`');
-            const isAiManual = type === 'select' && name === AI_MANUAL_GROUP;
-            if (type !== 'url-test' && !isAiManual) continue;
-            const filter = isAiManual ? options.find(option => option && !option.startsWith('[]')) : options[0];
-            if (filter && !filter.startsWith('[]')) filters.set(name, filter);
-        }
+        this.parser!.regionFilters = readGroupFilters(ini);
     }
 
     public async getSingboxConfig(): Promise<SingboxType> {
@@ -232,7 +303,7 @@ export class Confuse {
     }
 
     public async getV2RayConfig(): Promise<V2RayType> {
-        return await this.v2rayClient.getConfig(this.urls, this.vps);
+        return this.v2rayClient.getConfig(this.parser?.originVps ?? []);
     }
 
     get vpsStore(): VpsMap | undefined {
@@ -240,5 +311,7 @@ export class Confuse {
     }
 
     get parserState(): Parser | null { return this.parser; }
+    get warnings(): readonly string[] { return this.parser?.warnings ?? []; }
+    get templateStatus() { return { hash: this.effectiveDigest?.slice(0, 8), cache: this.cacheStatus }; }
 }
 

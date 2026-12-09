@@ -3,24 +3,16 @@ import type { AppBindings } from '../bindings';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { emptySite404 } from '../shared/notFound';
-import { JSON_SCHEMA, load } from 'js-yaml';
-import { base64Decode } from 'cloudflare-tools';
 import { authorizeAdmin, clearAdminSession, getMasterKey, matchesKey, privateKvHeaders, providedKey,
-    randomSubscriptionKey, sameOrigin, setAdminSession, validatePassword } from '../shared/kvAuth';
-import { summarizeUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
+    sameOrigin, setAdminSession, validatePassword } from '../shared/kvAuth';
+import { summarizeUserinfo } from '../shared/subscriptionUserinfo';
+import { fetchSubscription, readStoredSubscription, readSubscriptionBody, saveHostedSubscription, subscriptionDetails, subscriptionName, type SubscriptionMetadata } from '../services/hosted-subscriptions';
+import { deskApiRoute } from './desk-api.route';
 
 export const kvRoute = new Hono<AppBindings>();
-const maximumBytes = 8 * 1024 * 1024;
+kvRoute.route('/desk', deskApiRoute);
+kvRoute.route('/desk/api', deskApiRoute);
 const encoder = new TextEncoder();
-
-interface SubscriptionMetadata {
-    nodes: number;
-    bytes: number;
-    updatedAt: string;
-    contentType: string;
-    userinfo?: string;
-    subKey?: string;
-}
 
 async function jsonInput(c: Context<AppBindings>): Promise<Record<string, unknown>> {
     const text = await readSubscriptionBody(c.req.raw.body);
@@ -58,120 +50,10 @@ kvRoute.post('/desk/password', async c => {
     return c.json({ ok: true });
 });
 
-function subscriptionName(value: string | undefined): string {
-    if (!value || !/^[\p{L}\p{N}_-]{1,64}$/u.test(value)) {
-        throw new HTTPException(400, { message: '订阅名需为 1～64 个字母、数字、下划线或连字符。' });
-    }
-    return value;
-}
-
-function sourceUrl(value: string): URL {
-    let url: URL;
-    try { url = new URL(value); } catch { throw new HTTPException(400, { message: '临时订阅链接无效。' }); }
-    const hostname = url.hostname.toLowerCase();
-    let publicHost = /^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z][a-z\d-]*$/i.test(hostname)
-        && !/\.(?:localhost|local|lan|internal|test|invalid)$/i.test(hostname);
-    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(hostname)) {
-        const [a, b] = hostname.split('.').map(Number);
-        publicHost = a > 0 && a !== 10 && a !== 127 && a < 224
-            && !(a === 100 && b >= 64 && b <= 127 || a === 169 && b === 254
-                || a === 172 && b >= 16 && b <= 31 || a === 192 && (b === 168 || b === 0)
-                || a === 198 && (b === 18 || b === 19));
-    }
-    if (hostname.startsWith('[')) {
-        publicHost = /^\[[23][\da-f]{3}:/i.test(hostname) && !/^\[2001:db8:/i.test(hostname);
-    }
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !publicHost) {
-        throw new HTTPException(400, { message: '临时订阅链接需指向公网 HTTP 或 HTTPS 地址。' });
-    }
-    return url;
-}
-
-async function readSubscriptionBody(body: ReadableStream<Uint8Array> | null): Promise<string> {
-    if (!body) throw new HTTPException(422, { message: '订阅内容为空。' });
-    const reader = body.getReader();
-    const decoder = new TextDecoder();
-    let bytes = 0;
-    let text = '';
-    for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        if (bytes > maximumBytes) {
-            await reader.cancel();
-            throw new HTTPException(413, { message: '订阅内容超过 8 MiB。' });
-        }
-        text += decoder.decode(value, { stream: true });
-    }
-    return text + decoder.decode();
-}
-
-async function fetchSubscription(source: string): Promise<{ body: string; userinfo?: string }> {
-    let url = sourceUrl(source);
-    const signal = AbortSignal.timeout(20_000);
-    let response: Response;
-    try {
-        for (let redirects = 0; ; redirects++) {
-            response = await fetch(url, {
-                headers: { 'User-Agent': 'clash.meta', Accept: 'application/yaml, text/yaml, text/plain, */*', 'Cache-Control': 'no-store' },
-                redirect: 'manual', signal, cf: { cacheTtlByStatus: { '200-599': -1 } }
-            });
-            const location = response.headers.get('location');
-            if (response.status < 300 || response.status >= 400 || !location) break;
-            await response.body?.cancel();
-            if (redirects >= 3) throw new HTTPException(502, { message: '上游订阅重定向次数过多。' });
-            url = sourceUrl(new URL(location, url).href);
-        }
-        if (!response.ok) {
-            await response.body?.cancel();
-            throw new HTTPException(502, { message: '上游订阅返回 HTTP ' + response.status + '。' });
-        }
-        return {
-            body: await readSubscriptionBody(response.body),
-            userinfo: response.headers.get('subscription-userinfo')?.trim() || undefined
-        };
-    } catch (error) {
-        if (error instanceof HTTPException) throw error;
-        throw new HTTPException(502, { message: signal.aborted ? '抓取上游订阅超时。' : '无法连接上游订阅。' });
-    }
-}
-
-function subscriptionDetails(body: string): { nodes: number; contentType: string; userinfo?: string } {
-    let config: unknown;
-    try { config = load(body, { schema: JSON_SCHEMA }); } catch { /* Try share links below. */ }
-    if (config && typeof config === 'object' && 'proxies' in config) {
-        const proxies = (config as { proxies: unknown }).proxies;
-        if (Array.isArray(proxies) && proxies.length && proxies.every(node => node && typeof node === 'object'
-            && typeof node.name === 'string' && node.name && typeof node.type === 'string' && node.type
-            && typeof node.server === 'string' && node.server && Number.isInteger(Number(node.port))
-            && Number(node.port) > 0 && Number(node.port) <= 65535)) {
-            return { nodes: proxies.length, contentType: 'text/yaml; charset=UTF-8', userinfo: userinfoFromNodeNames(proxies.map(node => node.name)) };
-        }
-        throw new HTTPException(422, { message: '订阅没有有效的 proxies 节点列表。' });
-    }
-    let text = body.trim();
-    if (/^[a-z\d+/_=\s-]+$/i.test(text)) {
-        try { text = base64Decode(text.replaceAll('-', '+').replaceAll('_', '/').replace(/\s/g, '')); } catch { /* Reject below. */ }
-    }
-    const links = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    if (links.length && links.every(link => /^(?:ss|ssr|vmess|vless|trojan|anytls|hysteria2?|hy2|tuic):\/\/.+/i.test(link))) {
-        return { nodes: links.length, contentType: 'text/plain; charset=UTF-8' };
-    }
-    throw new HTTPException(422, { message: '上游响应不是有效的节点订阅。' });
-}
-
-async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string, requestedSubKey?: unknown) {
-    const details = subscriptionDetails(body);
-    const previous = await readStoredSubscription(kv, name);
-    const subKey = requestedSubKey !== undefined && requestedSubKey !== '' ? validatePassword(requestedSubKey)
-        : previous.metadata?.subKey ?? (previous.value === null ? randomSubscriptionKey() : undefined);
-    const metadata: SubscriptionMetadata = {
-        ...details, userinfo: upstreamUserinfo || details.userinfo, ...(subKey ? { subKey } : {}),
-        bytes: encoder.encode(body).byteLength, updatedAt: new Date().toISOString()
-    };
-    await kv.put('sub:' + name, body, { metadata });
-    return c.json({ name, nodes: metadata.nodes, bytes: metadata.bytes, updatedAt: metadata.updatedAt,
-        subKey: subKey ?? null, accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
+async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, userinfo?: string, requestedSubKey?: unknown) {
+    const { nodes, bytes, updatedAt, subKey } = await saveHostedSubscription(kv, name, body, userinfo, requestedSubKey);
+    return c.json({ name, nodes, bytes, updatedAt, subKey: subKey ?? null,
+        accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 }
 
 kvRoute.get('/desk/fetch', async c => {
@@ -196,11 +78,6 @@ kvRoute.post('/desk/fetch', async c => {
     const name = subscriptionName(c.req.query('name'));
     return saveSubscription(c, kv, name, await readSubscriptionBody(c.req.raw.body), undefined, c.req.query('subKey'));
 });
-
-async function readStoredSubscription(kv: KVNamespace, name: string) {
-    const current = await kv.getWithMetadata<SubscriptionMetadata>('sub:' + name);
-    return current.value !== null ? current : kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
-}
 
 kvRoute.get('/desk/list', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);

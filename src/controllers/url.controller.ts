@@ -4,12 +4,13 @@ import type { UrlService } from '../services/url.service';
 import { HTTPException } from 'hono/http-exception';
 import { getTargetConfig } from '../page/config/targetConfig';
 import { getConfiguredAdminKey, safeEqualString } from '../shared/adminKey';
+import type { SubscriptionSource } from '../core/parser/subscription';
 
 export class UrlController {
     constructor(private readonly service: UrlService) {}
 
-    async toSub(c: Context<AppBindings>): Promise<Response> {
-        const convertType = c.req.query('target');
+    async toSub(c: Context<AppBindings>, request = c.req.raw, sources?: readonly SubscriptionSource[]): Promise<Response> {
+        const convertType = new URL(request.url).searchParams.get('target');
         if (!convertType) {
             throw new HTTPException(400, { message: 'Unsupported client type' });
         }
@@ -21,10 +22,19 @@ export class UrlController {
             });
         }
 
-        const { body, contentType } = await this.service.toSub(c.req.raw, c.env, convertType);
+        let defer: ((promise: Promise<void>) => void) | undefined;
+        try {
+            const execution = c.executionCtx;
+            defer = promise => execution.waitUntil(promise);
+        } catch { /* The Node adapter has no Workers execution context. */ }
+        const { body, contentType, warnings, template } = await this.service.toSub(request, c.env, convertType, sources, defer);
         return c.body(body, 200, {
             'Content-Type': contentType,
-            'Cache-Control': 'no-store'
+            'Cache-Control': 'no-store',
+            'X-Template-Cache': template.cache,
+            'Access-Control-Expose-Headers': 'X-Template-Hash, X-Template-Cache, X-Sub-Warnings',
+            ...(template.hash ? { 'X-Template-Hash': template.hash } : {}),
+            ...(warnings.length ? { 'X-Sub-Warnings': warnings.join(', ') } : {})
         });
     }
 

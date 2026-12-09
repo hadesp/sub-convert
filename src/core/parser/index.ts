@@ -12,7 +12,7 @@ import { TuicParser } from './protocol/tuic';
 import { VlessParser } from './protocol/vless';
 import { VmessParser } from './protocol/vmess';
 import { getYamlProxies } from './yaml';
-import { downloadSubscription, parseSubscriptionFilter, subscriptionRegex, SubscriptionDownloadError, type SourceProvider } from './subscription';
+import { downloadSubscription, parseSubscriptionFilter, subscriptionRegex, SubscriptionDownloadError, type SourceProvider, type SubscriptionSource } from './subscription';
 
 export * from './protocol/anytls';
 export * from './protocol/hysteria2';
@@ -22,6 +22,11 @@ export * from './protocol/trojan';
 export * from './protocol/tuic';
 export * from './protocol/vless';
 export * from './protocol/vmess';
+
+function removeAdded<T>(entries: Set<T> | Map<T, unknown>, size: number): void {
+    if (entries.size <= size) return;
+    for (const key of [...entries.keys()].slice(size)) entries.delete(key);
+}
 
 export class Parser extends Convert {
     private urlSet: Set<string> = new Set<string>();
@@ -33,7 +38,9 @@ export class Parser extends Convert {
     private excludeTag: string[] = [];
     public readonly stats = { raw: 0, parsed: 0, filtered: 0, parseFailed: 0, restoreFailed: 0, final: 0, subscriptions: 0, inputProviders: 0 };
     public readonly providers: SourceProvider[] = [];
-    public readonly directProviders: { name: string; url: string }[] = [];
+    public readonly directProviders: (Omit<SubscriptionSource, 'slot'> & { name: string })[] = [];
+    public readonly warnings: string[] = [];
+    public sourceSlots?: readonly number[];
     public providerUserAgent: string | null = null;
     public regionFilters = new Map<string, string>();
     private readonly names = new Set<string>(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']);
@@ -68,23 +75,29 @@ export class Parser extends Convert {
 
     private tryJson(value: string): any { try { return JSON.parse(value); } catch { return null; } }
 
-    public async parse(vps: string[] = this.vps): Promise<void> {
+    public async parse(vps: string[] = this.vps, sources?: readonly SubscriptionSource[]): Promise<void> {
+        this.sourceSlots = sources?.map(entry => entry.slot);
         for (let index = 0; index < vps.length; index++) {
-            const source = index + 1;
+            const entry = sources?.[index];
+            const source = entry?.slot ?? index + 1;
+            const input = vps[index].trim();
+            const isSubscription = /^https?:\/\//i.test(input);
+            if (isSubscription) this.stats.subscriptions++;
+            const checkpoint = isSubscription && !this.nativeYaml && vps.length > 1 ? {
+                nodes: this.vpsStore.size, urls: this.urlSet.size, origins: this.originUrls.size,
+                names: this.names.size, providers: this.providers.length, stats: { ...this.stats }
+            } : undefined;
             const ids: string[] = [];
+            let failure: string | undefined;
             try {
-                const input = vps[index].trim();
-                if (/^https?:\/\//i.test(input)) {
-                    this.stats.subscriptions++;
+                if (isSubscription) {
                     // Validate without reserializing signed paths or query strings.
                     // WHATWG URL would silently repair backslashes, whitespace or a missing authority.
                     if (/[\s\\]/u.test(input) || !/^https?:\/\/[^/?#]/i.test(input)) {
                         throw new SubscriptionDownloadError('INVALID_SUBSCRIPTION_URL');
                     }
-                    try { new URL(input); }
-                    catch { throw new SubscriptionDownloadError('INVALID_SUBSCRIPTION_URL'); }
                     if (this.nativeYaml) {
-                        this.directProviders.push({ name: '订阅 ' + source, url: input });
+                        this.directProviders.push({ name: '订阅 ' + source, url: input, interval: entry?.interval, headers: entry?.headers });
                         continue;
                     }
                     await this.parseContent(await downloadSubscription(input), source, ids);
@@ -92,13 +105,30 @@ export class Parser extends Convert {
                     this.addNode(input, source, ids);
                 }
                 if (ids.length) this.addProvider('订阅 ' + source, ids);
+                if (checkpoint && this.vpsStore.size === checkpoint.nodes) failure = 'NO_UNFILTERED_NODES';
             } catch (error) {
-                if (error instanceof HTTPException) throw error;
-                const reason = error instanceof SubscriptionDownloadError ? '; reason=' + error.code : '';
-                throw new HTTPException(422, { message: 'Subscription ' + source + ' failed' + reason + '; counts=' + JSON.stringify(this.stats) });
+                if (error instanceof HTTPException && error.status === 400) throw error;
+                failure = error instanceof SubscriptionDownloadError ? error.code : 'INVALID_SUBSCRIPTION_CONTENT';
+                if (!checkpoint) {
+                    if (error instanceof HTTPException) throw error;
+                    const reason = error instanceof SubscriptionDownloadError ? '; reason=' + error.code : '';
+                    throw new HTTPException(422, { message: 'Subscription ' + source + ' failed' + reason + '; counts=' + JSON.stringify(this.stats) });
+                }
+            }
+            if (checkpoint && failure) {
+                removeAdded(this.vpsStore, checkpoint.nodes);
+                removeAdded(this.urlSet, checkpoint.urls);
+                removeAdded(this.originUrls, checkpoint.origins);
+                removeAdded(this.names, checkpoint.names);
+                for (const provider of this.providers.splice(checkpoint.providers)) this.providerNames.delete(provider.name);
+                Object.assign(this.stats, checkpoint.stats);
+                this.warnings.push('Subscription ' + source + ': ' + failure);
             }
         }
-        if (!this.vpsStore.size && !this.directProviders.length) throw new HTTPException(422, { message: 'No unfiltered supported proxies; counts=' + JSON.stringify(this.stats) });
+        if (!this.vpsStore.size && !this.directProviders.length) throw new HTTPException(422, {
+            message: 'No unfiltered supported proxies; ' + (this.warnings.length ? this.warnings.join(', ') + '; ' : '')
+                + 'counts=' + JSON.stringify(this.stats)
+        });
     }
 
     private addProvider(name: string, ids: string[], definition?: Record<string, any>): void {

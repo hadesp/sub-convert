@@ -1,9 +1,17 @@
 import { HTTPException } from 'hono/http-exception';
+import { sourceUrl } from '../../shared/sourceUrl';
 
 export interface SourceProvider {
     name: string;
     definition?: Record<string, any>;
     ids: string[];
+}
+
+export interface SubscriptionSource {
+    url: string;
+    slot: number;
+    interval?: number;
+    headers?: Record<string, string[]>;
 }
 
 export class SubscriptionDownloadError extends Error {
@@ -30,16 +38,40 @@ export function subscriptionRegex(value: string | null): RegExp | null {
     return parseSubscriptionFilter(value)?.regex ?? null;
 }
 
-export async function downloadSubscription(url: string, headers?: HeadersInit): Promise<string> {
-    const parsed = new URL(url);
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Unsupported subscription scheme');
+type SubscriptionRequestInit = RequestInit & { cache?: 'no-store' };
+
+export async function fetchSubscriptionResponse(url: string | URL, init: SubscriptionRequestInit = {}): Promise<Response> {
+    let target = sourceUrl(url);
+    let headers = init.headers;
+    for (let redirects = 0; ; redirects++) {
+        const response = await fetch(target, { ...init, headers, redirect: 'manual' });
+        const location = response.headers.get('location');
+        if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
+        await response.body?.cancel();
+        if (redirects >= 4) throw new SubscriptionDownloadError('UPSTREAM_REDIRECT_LIMIT');
+        const destination = URL.parse(location, target.href);
+        if (!destination) throw new SubscriptionDownloadError('UPSTREAM_INVALID_REDIRECT');
+        const validated = sourceUrl(destination);
+        if (validated.origin !== target.origin && headers) {
+            const original = new Headers(headers);
+            headers = Object.fromEntries(['Accept', 'User-Agent', 'Cache-Control'].flatMap(name => {
+                const value = original.get(name);
+                return value ? [[name, value]] : [];
+            }));
+        }
+        target = validated;
+    }
+}
+
+export async function downloadSubscription(url: string, headers?: HeadersInit, cache?: 'no-store'): Promise<string> {
+    const parsed = sourceUrl(url);
     let response: Response;
     const requestHeaders = new Headers(headers);
     const allowHeaderFallback = !requestHeaders.has('User-Agent');
     if (!requestHeaders.has('User-Agent')) requestHeaders.set('User-Agent', 'clash.meta');
     if (!requestHeaders.has('Accept')) requestHeaders.set('Accept', 'application/yaml, text/yaml, text/plain, */*');
     try {
-        response = await fetch(parsed, { headers: requestHeaders, signal: AbortSignal.timeout(20000) });
+        response = await fetchSubscriptionResponse(parsed, { headers: requestHeaders, signal: AbortSignal.timeout(20_000), cache });
         // Some subscription endpoints reject client-specific User-Agents. One
         // same-origin retry uses ordinary HTTP negotiation, without a relay.
         if (response.status === 403 && allowHeaderFallback) {
@@ -47,12 +79,16 @@ export async function downloadSubscription(url: string, headers?: HeadersInit): 
             const fallbackHeaders = new Headers(requestHeaders);
             fallbackHeaders.set('User-Agent', 'Mozilla/5.0');
             fallbackHeaders.set('Accept', '*/*');
-            response = await fetch(parsed, { headers: fallbackHeaders, signal: AbortSignal.timeout(20000) });
+            response = await fetchSubscriptionResponse(parsed, { headers: fallbackHeaders, signal: AbortSignal.timeout(20_000), cache });
         }
     } catch (error) {
+        if (error instanceof HTTPException || error instanceof SubscriptionDownloadError) throw error;
         throw new SubscriptionDownloadError(error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_NETWORK_ERROR');
     }
-    if (!response.ok) throw new SubscriptionDownloadError('UPSTREAM_HTTP_' + response.status);
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new SubscriptionDownloadError('UPSTREAM_HTTP_' + response.status);
+    }
     const reader = response.body?.getReader();
     if (!reader) throw new Error('Empty subscription response');
     const chunks: Uint8Array[] = [];

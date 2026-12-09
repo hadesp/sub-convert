@@ -5,16 +5,19 @@ import { DEFAULT_CONFIG } from '../config';
 import { Confuse } from '../core/confuse';
 import { Restore } from '../core/restore';
 import { optimizeClashOutput } from '../core/restore/optimize-output';
+import type { SubscriptionSource } from '../core/parser/subscription';
 
 export interface SubPayload {
     body: string;
     contentType: string;
+    warnings: readonly string[];
+    template: Confuse['templateStatus'];
 }
 
 export class UrlService {
     constructor(private readonly repo: IUrlRepository | null) {}
 
-    async toSub(request: Request, env: Env, convertType: string): Promise<SubPayload> {
+    async toSub(request: Request, env: Env, convertType: string, sources?: readonly SubscriptionSource[], defer?: (promise: Promise<void>) => void): Promise<SubPayload> {
         if (['clash', 'clashr'].includes(convertType)) {
             const url = new URL(request.url);
             if (!url.searchParams.has('expand')) {
@@ -22,8 +25,8 @@ export class UrlService {
                 request = new Request(url, request);
             }
         }
-        const confuse = new Confuse(env);
-        await confuse.setSubUrls(request);
+        const confuse = new Confuse(env, defer);
+        await confuse.setSubUrls(request, sources);
 
         const restore = new Restore(confuse);
 
@@ -32,7 +35,8 @@ export class UrlService {
             optimizeClashOutput(originConfig);
             return {
                 body: dump(originConfig, { indent: 2, lineWidth: 200 }),
-                contentType: 'text/yaml; charset=UTF-8'
+                contentType: 'text/yaml; charset=UTF-8',
+                warnings: confuse.warnings, template: confuse.templateStatus
             };
         }
 
@@ -40,7 +44,8 @@ export class UrlService {
             const originConfig = await restore.getSingboxConfig();
             return {
                 body: JSON.stringify(originConfig),
-                contentType: 'text/plain; charset=UTF-8'
+                contentType: 'text/plain; charset=UTF-8',
+                warnings: confuse.warnings, template: confuse.templateStatus
             };
         }
 
@@ -48,7 +53,8 @@ export class UrlService {
             const originConfig = await restore.getV2RayConfig();
             return {
                 body: originConfig,
-                contentType: 'text/plain; charset=UTF-8'
+                contentType: 'text/plain; charset=UTF-8',
+                warnings: confuse.warnings, template: confuse.templateStatus
             };
         }
 

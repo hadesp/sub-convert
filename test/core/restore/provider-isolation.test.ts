@@ -18,16 +18,21 @@ const regionFilters = new Map([
     ['🌐 其他地区', '德国|法国|英国|加拿大'],
     ['🐢 低倍率节点', low],
     ['🔥 高倍率节点', highMultiplierPattern],
-    ['💎 高质量节点', 'IEPL|IPLC|IPEL|IPEE|家宽']
+    ['💎 高质量节点', '(家宽|家庭宽带|住宅|商宽|(?i:(?<![A-Za-z])(?:Residential|ISP|IEPL|IPLC|IPEL|IPEE)(?![A-Za-z]))|专线|内网专线)']
 ]);
 const targets = ['🤖 ChatGPT', '🤖 Gemini', '🤖 Claude', '🤖 Copilot', '🤖 Grok', '🤖 国外AI服务', '🇬 谷歌服务', '📢 谷歌FCM'];
 const aiGroups = ['🇯🇵 AI日本', '🇹🇼 AI台湾', '🇸🇬 AI新加坡', '🇺🇸 AI美国', '🇭🇰 AI香港', '🌐 AI其他手动'];
-const choices = [...aiGroups, '🎯 全球直连'];
+const highQuality = '💎 高质量节点';
+const choices = (count: number) => [...aiGroups, ...(count >= 5 ? [highQuality] : []), '🎯 全球直连'];
 const regular = ['🚀 手动选择', '♻️ 自动选择', ...[...regionFilters.keys()]
     .filter(name => name !== '💎 高质量节点').map(name => name.replace('🇼🇸', '🇹🇼'))];
 const normalChoices = ['♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🇭🇰 香港节点',
     '🇸🇬 新加坡节点', '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🌐 其他地区',
-    '🐢 低倍率节点', '🔥 高倍率节点', '⚖️ 低倍均衡'];
+    highQuality, '🐢 低倍率节点', '🔥 高倍率节点', '⚖️ 低倍均衡'];
+const lowProviderNumbers = (count: number) => count <= 3
+    ? Array.from({ length: count }, (_, index) => index + 1)
+    : [...Array.from({ length: count - 4 }, (_, index) => index + 5), 1, 2, 3];
+const providerNames = (values: number[]) => values.map(value => '订阅 ' + value);
 const overseas = ['📹 YouTube', '🚀 GitHub', '💻 开发者服务', '📚 学术资源', '📨 Telegram',
     '🎧 Discord', '💬 即时通讯', '🌐 社交媒体', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus',
     '🎥 HBO', '🎥 PrimeVideo', '🎥 AppleTV+', '🎥 Emby', '🎻 Spotify', '📺 Bahamut',
@@ -50,7 +55,7 @@ function backendConfig(): ClashType {
             { name: '🚀 手动选择', type: 'select', proxies: ['♻️ 自动选择'] },
             { name: '♻️ 自动选择', type: 'url-test', proxies: ['DIRECT'], interval: 600, 'exclude-filter': 'ExistingAutoExclude' },
             ...[...regionFilters].map(([name]) => ({
-                name, type: 'url-test', proxies: ['DIRECT'], interval: 600,
+                name, type: name === highQuality ? 'select' : 'url-test', proxies: ['DIRECT'], interval: 600,
                 ...(name === '🇺🇸 美国节点' ? { 'exclude-filter': 'ExistingUsExclude' } : {})
             })),
             { name: 'Custom source selector', type: 'select', proxies: ['🎯 全球直连'], use: ['订阅 1'], filter: 'ExistingCustomFilter' },
@@ -78,7 +83,9 @@ const ini = [
     'custom_proxy_group=🎯 全球直连`select`[]DIRECT',
     'custom_proxy_group=🚀 手动选择`select`[]♻️ 自动选择`.*',
     'custom_proxy_group=♻️ 自动选择`url-test`.*`https://www.gstatic.com/generate_204`600,,50',
-    ...[...regionFilters].map(([name, filter]) => 'custom_proxy_group=' + name + '`url-test`' + filter + '`https://www.gstatic.com/generate_204`600,,50'),
+    ...[...regionFilters].map(([name, filter]) => name === highQuality
+        ? 'custom_proxy_group=' + name + '`select`' + filter
+        : 'custom_proxy_group=' + name + '`url-test`' + filter + '`https://www.gstatic.com/generate_204`600,,50'),
     'custom_proxy_group=Custom source selector`select`[]🎯 全球直连',
     'custom_proxy_group=Custom second selector`select`[]Custom source selector',
     ...business.map(name => 'custom_proxy_group=' + name + '`select`[]♻️ 自动选择'),
@@ -116,10 +123,10 @@ function byName(config: ClashType, name: string) {
     return group!;
 }
 
-function accepts(group: ClashType['proxy-groups'][number], name: string): boolean {
+function accepts(group: ClashType['proxy-groups'][number], name: string, slot = 1): boolean {
     const filter = group.filter as string | undefined;
     const exclude = group['exclude-filter'] as string | undefined;
-    const matches = (pattern: string) => new RegExp(pattern).test('[订阅 1] ' + name);
+    const matches = (pattern: string) => new RegExp(pattern).test('[订阅 ' + slot + '] ' + name);
     return (!filter || matches(filter)) && !(exclude?.split('`').some(matches));
 }
 
@@ -132,7 +139,8 @@ describe('fixed subscription provider isolation', () => {
         const ai = providers.slice(0, Math.min(count, 3));
         const aiFallback = count >= 4 ? providers.slice(0, 4) : providers;
         const normal = count >= 5 ? providers.slice(4) : count === 4 ? [providers[3]] : providers;
-        for (const name of regular) expect(byName(result, name).use, name).toEqual(normal);
+        for (const name of regular) expect(byName(result, name).use, name).toEqual(
+            name === '🐢 低倍率节点' ? providerNames(lowProviderNumbers(count)) : normal);
         expect(byName(result, 'Custom source selector')).toMatchObject({ use: normal, filter: 'ExistingCustomFilter' });
         for (const name of aiGroups.slice(0, 5)) expect(byName(result, name).use, name).toEqual(aiFallback);
         expect(byName(result, '🌐 AI其他手动').use).toEqual(ai);
@@ -152,7 +160,7 @@ describe('fixed subscription provider isolation', () => {
         }
         for (const name of targets) {
             const group = byName(result, name);
-            expect(group.proxies, name).toEqual(choices);
+            expect(group.proxies, name).toEqual(choices(count));
             expect(group.use).toBeUndefined();
             expect(group['include-all']).toBeUndefined();
             expect(group['include-all-proxies']).toBeUndefined();
@@ -170,8 +178,8 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(auto, '日本 日常 1x')).toBe(true);
         expect(accepts(auto, '日本 日常 x2')).toBe(false);
         const lowGroup = byName(result, '🐢 低倍率节点');
-        expect(lowGroup.filter).toBe(low);
-        expect(lowGroup['exclude-filter']).toBeUndefined();
+        expect(lowGroup.filter).toContain(low);
+        expect(Boolean(lowGroup['exclude-filter'])).toBe(count > 3);
         for (const name of ['日本 低倍率', '美国 0.1倍', '新加坡 x0.2', '日本 0.01x']) {
             expect(accepts(lowGroup, name), name).toBe(true);
         }
@@ -195,7 +203,7 @@ describe('fixed subscription provider isolation', () => {
         const remainder = byName(result, '🌐 AI其他手动');
         expect(remainder).toMatchObject({ type: 'select', 'empty-fallback': 'COMPATIBLE' });
         expect(remainder.filter).toBeUndefined();
-        for (const name of ['澳门 MO', '德国 低倍率', '俄罗斯 RU', '官网 公告', '剩余流量', '到期时间']) {
+        for (const name of ['澳门 MO', '俄罗斯 RU', '官网 公告', '剩余流量', '到期时间']) {
             expect(accepts(remainder, name), name).toBe(true);
         }
         for (const name of ['日本 JP', '新加坡 SG', '美国 US', '台湾 TW', '香港 HK IEPL', 'Hong Kong', 'Hongkong', '🇭🇰', 'HK01', 'HKG01', '香港 免费 0.1倍']) {
@@ -203,7 +211,7 @@ describe('fixed subscription provider isolation', () => {
         }
         expect(result['proxy-groups'].filter(group => aiGroups.includes(group.name))).toHaveLength(6);
         const hk = byName(result, '🇭🇰 AI香港');
-        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', 'Hong Kong', 'Hongkong', '🇭🇰', '香港 免费 0.1倍']) {
+        for (const name of ['香港 HK IEPL', 'HK01', 'HKG01', 'Hong Kong', 'Hongkong', '🇭🇰']) {
             expect(accepts(hk, name), name).toBe(true);
         }
         for (const name of ['日本 JP', '台湾 TW', '新加坡 SG', '美国 US', '德国 DE']) {
@@ -216,7 +224,7 @@ describe('fixed subscription provider isolation', () => {
 
     it.each([7, 2])('leaves information keywords to the client for %i sources', async count => {
         const result = await convert(count);
-        const keywords = ['公告', '通知', '流量', '剩余', '重置', '到期', '过期', '有效期',
+        const keywords = ['公告', '通知', '剩余', '重置', '到期', '过期', '有效期',
             '官网', '网址', '套餐', '客服', '电报', 'Telegram', '客户端'];
         for (const name of aiGroups) {
             const group = byName(result, name);
@@ -228,43 +236,54 @@ describe('fixed subscription provider isolation', () => {
         }
         const us = byName(result, '🇺🇸 AI美国');
         expect(accepts(us, '美国-US-1-流量倍率:1')).toBe(true);
-        expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(true);
+        expect(accepts(us, '美国-US-1-流量倍率:0.1')).toBe(false);
+        expect(accepts(us, '美国普通流量 0.8x')).toBe(true);
         const other = byName(result, '🌐 AI其他手动');
-        expect(other['exclude-filter']).toBe(countries.map(([, filter]) => filter).join('`'));
+        expect(other['exclude-filter'].split('`').slice(0, 5)).toEqual(countries.map(([, filter]) => filter));
         expect(other.filter).toBeUndefined();
     });
 
-    it.each([7, 2])('allows low-rate AI nodes while keeping daily exclusions for %i sources', async count => {
+    it.each([7, 2])('moves low-rate AI nodes while preserving ordinary rate limits for %i sources', async count => {
         const result = await convert(count);
-        const lowRates = ['低倍率', '0.1倍', '0.01x', 'x0.2', '0.5倍率', '合适下载',
-            '白嫖', '免费', '测试', '实验', 'baipiaoyes', '轻量', '小火箭'];
+        const lowRates = ['下载专用 | x0.01', '0.09x', '大流量', '省流', '低倍率', '低倍', '特惠', '福利'];
         for (let i = 0; i < countries.length; i++) {
             const group = byName(result, aiGroups[i]);
             for (const label of lowRates) {
-                expect(accepts(group, countries[i][0] + ' ' + label), group.name + ' ' + label).toBe(true);
-                expect(group['exclude-filter'], label).not.toContain(label);
+                expect(accepts(group, countries[i][0] + ' ' + label), group.name + ' ' + label).toBe(false);
             }
-            expect(accepts(group, countries[i][0] + ' HK01 0.1倍')).toBe(i === 4);
+            expect(accepts(group, countries[i][0] + ' HK01 0.1倍')).toBe(false);
         }
-        expect(accepts(byName(result, '🇺🇸 AI美国'), '美国-US-1-流量倍率:0.1')).toBe(true);
+        const other = byName(result, '🌐 AI其他手动');
+        for (const label of lowRates) expect(accepts(other, '德国 ' + label)).toBe(false);
         const auto = byName(result, '♻️ 自动选择');
         const lowGroup = byName(result, '🐢 低倍率节点');
-        for (const label of ['低倍率', '0.1倍', '0.01x', 'x0.2', '0.5倍率']) {
+        const balanced = byName(result, '⚖️ 低倍均衡');
+        for (const label of lowRates) {
             expect(accepts(auto, '美国 ' + label), label).toBe(false);
             expect(accepts(lowGroup, '美国 ' + label), label).toBe(true);
+            expect(accepts(balanced, '美国 ' + label, 2), label).toBe(true);
+        }
+        const hk = byName(result, '🇭🇰 AI香港');
+        for (const label of ['香港A06 | x0.8', '香港 0.4x', '香港 0.00', '香港 1.0x', '香港 2026.01']) {
+            expect(accepts(hk, label), label).toBe(true);
+            expect(accepts(lowGroup, label), label).toBe(count <= 3 && /x0\.8|0\.4x/.test(label));
+        }
+        for (const label of ['香港 0.5x', '香港 x0.8']) {
+            expect(accepts(lowGroup, label, count > 3 ? 5 : 1)).toBe(true);
         }
         expect(accepts(auto, '美国 合适下载')).toBe(false);
         expect(accepts(auto, '美国 x2')).toBe(false);
         expect(accepts(byName(result, '🌐 AI其他手动'), '香港 下载 0.1倍')).toBe(false);
-        expect(accepts(byName(result, '🇭🇰 AI香港'), '香港 下载 0.1倍')).toBe(true);
+        expect(accepts(hk, '香港 下载 0.1倍')).toBe(false);
     });
 
     it.each([7, 2])('normalizes names, options and all six panel sections for %i sources', async count => {
         const result = await convert(count);
         const names = result['proxy-groups'].map(group => group.name);
-        expect(names).toEqual(topOrder);
+        expect(names).toEqual(topOrder.filter(name => count >= 5 || name !== highQuality));
         expect(new Set(names).size).toBe(names.length);
-        expect(JSON.stringify(result)).not.toContain('💎 高质量节点');
+        expect(names.includes(highQuality)).toBe(count >= 5);
+        const regularOptions = normalChoices.filter(name => count >= 5 || name !== highQuality);
         expect(JSON.stringify(result)).not.toContain('🇼🇸 台湾节点');
         expect(result.rules).toContain('DOMAIN,fixture.example,🇹🇼 台湾节点');
         expect(result.rules).toContain('IP-CIDR,192.0.2.0/24,🇹🇼 台湾节点,no-resolve');
@@ -272,10 +291,10 @@ describe('fixed subscription provider isolation', () => {
         expect(accepts(byName(result, '🇹🇼 台湾节点'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🇹🇼 AI台湾'), '🇼🇸 01')).toBe(true);
         expect(accepts(byName(result, '🌐 AI其他手动'), '🇼🇸 01')).toBe(false);
-        expect(byName(result, '🚀 手动选择').proxies).toEqual([...normalChoices, '🛟 灾备节点', '🎯 全球直连']);
+        expect(byName(result, '🚀 手动选择').proxies).toEqual([...regularOptions, '🛟 灾备节点', '🎯 全球直连']);
         for (const name of business) {
-            let expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...normalChoices]
-                : ['🚀 手动选择', ...normalChoices, '🎯 全球直连'];
+            let expected = directFirst.has(name) ? ['🎯 全球直连', '🚀 手动选择', ...regularOptions]
+                : ['🚀 手动选择', ...regularOptions, '🎯 全球直连'];
             const lowFirst = ['📹 YouTube', '🎶 TikTok', '🎥 Netflix', '🎥 DisneyPlus', '🎥 HBO', '🎥 PrimeVideo', '🎥 AppleTV+', '🎥 Emby'];
             const forceDirect = ['🐟 漏网之鱼', '⏬ PT站点', '💻 开发者服务', '🚀 GitHub', '📚 学术资源'];
             const first = lowFirst.includes(name) ? '🐢 低倍率节点' : forceDirect.includes(name) ? '🎯 全球直连' : undefined;
@@ -286,6 +305,20 @@ describe('fixed subscription provider isolation', () => {
             expect(byName(result, name).proxies).toEqual(['REJECT', 'DIRECT']);
         }
         expect(byName(result, 'Custom second selector').proxies).toEqual(['Custom source selector']);
+    });
+
+    it('builds a normal-only manual quality group using the template filter', async () => {
+        const result = await convert(6);
+        const quality = byName(result, highQuality);
+        expect(quality).toMatchObject({ type: 'select', use: ['订阅 5', '订阅 6'], 'empty-fallback': 'COMPATIBLE', filter: regionFilters.get(highQuality) });
+        expect(quality).not.toHaveProperty('proxies');
+        for (const node of ['🇭🇰 香港 IPLC 01', '🇺🇸 美国 residential 家宽', '🇯🇵 日本 IPEE']) {
+            expect(accepts(quality, node, 5)).toBe(true);
+        }
+        expect(accepts(quality, '🇭🇰 香港高速03|BGP|CMCU', 6)).toBe(false);
+        expect(accepts(quality, '🇯🇵 日本 IEPL 下载', 5)).toBe(false);
+        expect(quality.use).not.toContain('订阅 2');
+        expect(quality.use).not.toContain('订阅 4');
     });
 
     it('reuses the Taiwan filter when the input template already uses the Taiwan flag', async () => {
@@ -310,7 +343,7 @@ describe('fixed subscription provider isolation', () => {
         for (const [name, source, type, strategy] of cases) {
             const group = byName(result, name);
             expect(group).toMatchObject({
-                type, use: name === '🔯 故障转移' ? normalFallback : normal,
+                type, use: name === '🔯 故障转移' ? normalFallback : name === '⚖️ 低倍均衡' ? lowGroup.use : normal,
                 interval: 300, url: 'https://www.gstatic.com/generate_204',
                 'empty-fallback': 'COMPATIBLE'
             });
@@ -320,7 +353,7 @@ describe('fixed subscription provider isolation', () => {
             expect(group.proxies).toBeUndefined();
             expect(group['include-all']).toBeUndefined();
             expect(group['include-all-providers']).toBeUndefined();
-            if (count > 3) expect(group.use.some((name: string) => providers.slice(0, 3).includes(name))).toBe(false);
+            if (count > 3 && name !== '⚖️ 低倍均衡') expect(group.use.some((name: string) => providers.slice(0, 3).includes(name))).toBe(false);
         }
         for (const label of ['0.1倍', 'x0.2', '0.01x', '低倍率']) {
             expect(accepts(byName(result, '⚖️ 负载均衡'), '美国 ' + label)).toBe(false);
@@ -349,6 +382,8 @@ describe('fixed subscription provider isolation', () => {
             ...aiGroups.slice(0, 5).map(name => [name, names(scenario.aiFallback)] as [string, string[]]),
             ['🌐 AI其他手动', names(scenario.ai)],
             ['🔯 故障转移', names(scenario.fallback)],
+            ['🐢 低倍率节点', providerNames(lowProviderNumbers(scenario.count))],
+            ['⚖️ 低倍均衡', providerNames(lowProviderNumbers(scenario.count))],
             ['🛟 灾备节点', names(scenario.backup)]
         ]);
         for (const group of result['proxy-groups']) {
@@ -368,6 +403,6 @@ describe('fixed subscription provider isolation', () => {
             '🚀 手动选择', '♻️ 自动选择', '⚖️ 负载均衡', '🔯 故障转移', '🛟 灾备节点'
         ]);
         for (const name of business) expect(byName(result, name).proxies).not.toContain('🛟 灾备节点');
-        for (const name of targets) expect(byName(result, name).proxies).toEqual(choices);
+        for (const name of targets) expect(byName(result, name).proxies).toEqual(choices(scenario.count));
     });
 });

@@ -15,7 +15,7 @@ pageRoute.get('/', c => c.html(blogPage, 200, {
 
 pageRoute.get('/desk', async c => c.html(await hasAdminSession(c) ? kvPage : kvLoginPage, 200, {
     'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
+    'Referrer-Policy': 'same-origin',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 }));

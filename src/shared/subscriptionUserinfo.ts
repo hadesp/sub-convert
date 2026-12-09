@@ -22,12 +22,17 @@ export function userinfoFromNodeNames(names: string[]): string | undefined {
     return fields.length ? fields.join('; ') : undefined;
 }
 
-export function summarizeUserinfo(userinfo?: string) {
+export function parseUserinfo(userinfo?: string) {
     const values: Record<string, number> = {};
     for (const match of (userinfo ?? '').matchAll(/(?:^|;)\s*(upload|download|total|expire)\s*=\s*(\d+)\s*(?=;|$)/g)) {
         const value = Number(match[2]);
         if (Number.isSafeInteger(value) && value >= 0) values[match[1]] = value;
     }
+    return values;
+}
+
+export function summarizeUserinfo(userinfo?: string) {
+    const values = parseUserinfo(userinfo);
     const remainingBytes = values.total === undefined ? null : Math.max(0, values.total - (values.upload ?? 0) - (values.download ?? 0));
     const expire = values.expire && values.expire <= 8_640_000_000_000 ? values.expire : null;
     return { remainingBytes, totalBytes: values.total ?? null, expire,
