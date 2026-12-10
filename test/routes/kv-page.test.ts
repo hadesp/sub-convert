@@ -25,7 +25,7 @@ const dashboard = {
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function runtime(html = kvPage, { hash = '', dark = false, authenticated = true } = {}) {
+function runtime(html = kvPage, { hash = '', dark = false, authenticated = true, subscriptions = [snapshot] as (typeof snapshot & { localOnly?: boolean })[] } = {}) {
     const elements = new Map<string, MockElement>();
     const pending = new Map<number, { callback: () => unknown; delay: number }>();
     let timer = 0;
@@ -112,7 +112,7 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
     const clipboard = { writeText: vi.fn(async (_value: string) => {}) };
     const responseFor = (url: string, options?: { method?: string; body?: string }) => {
         if (!authenticated && html === kvPage) return Response.json({ message: '请登录' }, { status: 401 });
-        if (url === '/desk/list') return Response.json({ subscriptions: [snapshot] });
+        if (url === '/desk/list') return Response.json({ subscriptions });
         if (url === '/desk/profiles' && options?.method === 'GET') return Response.json({ profiles: [profile] });
         if (url === '/desk/profiles' || url === '/desk/profiles/primary') return Response.json({ id: profile.id });
         if (url === '/desk/sub-status' || url === '/desk/sub-status/refresh') return Response.json(dashboard);
@@ -155,7 +155,7 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
     const runRuleTimer = async () => {
         for (const [id, task] of pending) if (task.delay === 300) { pending.delete(id); await task.callback(); }
     };
-    return { get, clipboard, fetch, location, localStorage, root, history, request, runRuleTimer, listeners };
+    return { get, clipboard, confirm, fetch, location, localStorage, root, history, request, runRuleTimer, listeners };
 }
 
 describe('cookie-only Desk pages', () => {
@@ -297,6 +297,59 @@ describe('cookie-only Desk pages', () => {
         expect(get('view-monitor').hidden).toBe(false);
         await get('status-refresh').trigger('click');
         expect(request('/desk/sub-status/refresh', 'POST')).toBeTruthy();
+    });
+
+    it('fetches all eligible subscriptions with no selection and only eligible selections when checked', async () => {
+        const { get, fetch } = runtime(kvPage, { subscriptions: [
+            snapshot, { ...snapshot, name: '代理二' }, { ...snapshot, name: 'local', localOnly: true },
+            { ...snapshot, name: 'custom', mode: 'manual' }
+        ] });
+        await settle();
+        const refresh = get('library-fetch-batch');
+        const paths = () => fetch.mock.calls.filter(([url]) => url.endsWith('/refresh')).map(([url]) => url);
+        expect(refresh.disabled).toBe(false);
+        await refresh.trigger('click');
+        expect(paths()).toEqual(['/desk/sub/fastmao/refresh', '/desk/sub/' + encodeURIComponent('代理二') + '/refresh']);
+        expect(get('library-batch-status').textContent).toContain('抓取成功 2 项，跳过 2 项');
+
+        fetch.mockClear();
+        const check = (name: string) => {
+            const input = get('subscription-list').querySelector('[data-pool-select="' + name + '"]');
+            input.checked = true;
+            input.trigger('change');
+        };
+        check('local');
+        expect(refresh.disabled).toBe(true);
+        check('fastmao');
+        await refresh.trigger('click');
+        expect(paths()).toEqual(['/desk/sub/fastmao/refresh']);
+        expect(get('library-batch-status').textContent).toContain('抓取成功 1 项，跳过 1 项');
+    });
+
+    it('confirms selected deletions and keeps subscriptions rejected by the server', async () => {
+        const { get, confirm, fetch } = runtime(kvPage, { subscriptions: [snapshot, { ...snapshot, name: 'linked' }] });
+        await settle();
+        const remove = get('library-delete-batch');
+        expect(remove.disabled).toBe(true);
+        const all = get('library-select-all');
+        all.checked = true;
+        all.trigger('change');
+        expect(remove.disabled).toBe(false);
+        confirm.mockReturnValueOnce(false);
+        await remove.trigger('click');
+        expect(fetch.mock.calls.some(([, options]) => options.method === 'DELETE')).toBe(false);
+
+        fetch.mockResolvedValueOnce(Response.json({ deleted: true }))
+            .mockResolvedValueOnce(Response.json({ message: '该节点池仍被档案引用。请先解除关联。' }, { status: 409 }));
+        await remove.trigger('click');
+        expect(confirm.mock.calls).toHaveLength(2);
+        expect(fetch.mock.calls.filter(([, options]) => options.method === 'DELETE').map(([url]) => url))
+            .toEqual(['/desk/sub/fastmao', '/desk/sub/linked']);
+        const list = get('subscription-list');
+        expect(list.querySelector('[data-stored-subscription="fastmao"]')).toBeUndefined();
+        expect(list.querySelector('[data-stored-subscription="linked"]')).toBeDefined();
+        expect(get('library-selected').textContent).toBe('已选 1 项');
+        expect(get('library-batch-status').textContent).toContain('删除成功 1 项，失败 1 项。linked（该节点池仍被档案引用。');
     });
 
     it('starts with all slots collapsed, opens just one, and saves library associations without source URLs', async () => {

@@ -208,6 +208,10 @@ button[aria-busy="true"]::before{content:'';display:inline-block;width:.8em;heig
 .login-card form{display:grid;gap:12px}
 .login-card form>.btn-primary{width:100%;min-height:40px}
 .library-rows{display:grid;grid-template-columns:minmax(0,1fr)}
+.library-toolbar{padding:10px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)}
+.library-select{display:flex;align-items:center;gap:7px;min-width:0}
+.library-select input{width:16px;min-height:16px;margin:0;flex:none;accent-color:var(--primary)}
+#library-batch-status{overflow-wrap:anywhere}
 .library-rows .snapshot-card{grid-template-columns:minmax(100px,1fr) minmax(100px,1fr) minmax(180px,1.6fr);align-items:start}
 .library-rows .snapshot-card>.actions,.library-manage{grid-column:1/-1}
 .library-manage{font-size:12px;border-top:1px solid var(--border);padding-top:7px}

@@ -185,6 +185,14 @@ const snapshotPanel = String.raw`
 <section id="subscriptions-panel" aria-labelledby="snapshot-title">
   <div class="card-head"><div><h2 id="snapshot-title">已存订阅</h2><p id="list-status" class="status-line" role="status"></p></div>
   <button id="refresh-list" class="btn-secondary" type="button">刷新列表</button></div>
+  <div class="actions library-toolbar" role="group" aria-label="订阅批量操作">
+    <label class="library-select"><input id="library-select-all" type="checkbox" disabled>全选</label>
+    <span id="library-selected" class="hint">已选 0 项</span>
+    <button id="library-fetch-batch" class="btn-primary" type="button" disabled>一键抓取</button>
+    <button id="library-delete-batch" class="btn-danger" type="button" disabled>一键删除</button>
+    <small class="hint">未勾选时抓取全部可抓取订阅</small>
+  </div>
+  <p id="library-batch-status" class="status-line" role="status" aria-live="polite"></p>
   <div id="subscription-list" class="subscription-grid library-rows"></div>
 </section>
 `;
@@ -285,6 +293,11 @@ export const kvPage = page(shell, String.raw`
   const formatBytes = value => value == null ? '未知' : (value / 1024 ** 3).toFixed(2) + ' GiB';
   desk.formatBytes = formatBytes;
   desk.snapshots = [];
+  const selectedPools = new Set(), pendingPools = new Set();
+  const poolPath = name => '/desk/sub/' + encodeURIComponent(name);
+  const canFetchPool = item => item.mode === 'remote' && !item.localOnly;
+  const poolsSelected = () => desk.snapshots.filter(item => selectedPools.has(item.name));
+  let batchBusy = false, listLoading = false;
   let lastLink;
   function showPermanentLink(name, key) {
     lastLink = { name, key };
@@ -301,16 +314,100 @@ export const kvPage = page(shell, String.raw`
       report(statusId, '复制失败，请检查浏览器的剪贴板权限。', 'error');
     }
   }
+  function updateBatchControls() {
+    const selected = poolsSelected();
+    const count = selected.length;
+    const selectAll = get('library-select-all');
+    const items = desk.snapshots;
+    const busy = batchBusy || pendingPools.size > 0;
+    selectAll.disabled = batchBusy || !items.length;
+    selectAll.checked = items.length > 0 && count === items.length;
+    selectAll.indeterminate = count > 0 && count < items.length;
+    get('refresh-list').disabled = batchBusy || listLoading;
+    get('library-selected').textContent = '已选 ' + count + ' 项';
+    get('library-fetch-batch').disabled = busy || !(count ? selected : items).some(canFetchPool);
+    get('library-delete-batch').disabled = busy || !count;
+    for (const input of get('subscription-list').querySelectorAll('[data-pool-select]')) {
+      input.checked = selectedPools.has(input.dataset.poolSelect);
+      input.disabled = batchBusy;
+    }
+  }
+  async function changePool(name, deleting) {
+    pendingPools.add(name);
+    updateBatchControls();
+    try {
+      await api(poolPath(name) + (deleting ? '' : '/refresh'), deleting ? 'DELETE' : 'POST');
+    } finally {
+      pendingPools.delete(name);
+      updateBatchControls();
+    }
+  }
+  function removeSnapshot(name) {
+    for (const card of get('subscription-list').querySelectorAll('[data-stored-subscription]')) {
+      if (card.dataset.storedSubscription === name) card.remove();
+    }
+    desk.snapshots = desk.snapshots.filter(item => item.name !== name);
+    selectedPools.delete(name);
+    if (lastLink?.name === name) {
+      lastLink = undefined;
+      get('link-panel').hidden = true;
+    }
+  }
+  async function runSnapshotBatch(deleting) {
+    if (batchBusy || pendingPools.size) return;
+    const selected = poolsSelected();
+    const candidates = deleting || selected.length ? selected : desk.snapshots;
+    const items = deleting ? candidates : candidates.filter(canFetchPool);
+    if (!items.length) return;
+    const action = deleting ? '删除' : '抓取';
+    if (deleting && !confirm('确定删除选中的 ' + items.length + ' 个订阅？\n' + items.map(item => item.name).join('、') + '\n档案正在使用的订阅会保留。')) return;
+
+    batchBusy = true;
+    updateBatchControls();
+    const failures = [];
+    try {
+      for (const [index, item] of items.entries()) {
+        report('library-batch-status', '正在' + action + '（' + (index + 1) + '/' + items.length + '）' + item.name);
+        try {
+          await changePool(item.name, deleting);
+          if (deleting) removeSnapshot(item.name);
+        } catch (error) { failures.push(item.name + '（' + error.message + '）'); }
+      }
+      if (deleting) {
+        updateListCount();
+        globalThis.dispatchEvent(new Event('desk-snapshots-loaded'));
+      } else {
+        await refreshList();
+      }
+      const skipped = candidates.length - items.length;
+      const summary = action + '成功 ' + (items.length - failures.length) + ' 项'
+        + (skipped ? '，跳过 ' + skipped + ' 项' : '')
+        + (failures.length ? '，失败 ' + failures.length + ' 项。' + failures.join('、') : '。');
+      report('library-batch-status', summary, failures.length ? 'error' : 'success');
+    } finally {
+      batchBusy = false;
+      updateBatchControls();
+    }
+  }
   function snapshotCard(item) {
     const card = element('article', '', 'card snapshot-card');
     card.setAttribute('data-stored-subscription', item.name);
-    const title = element('div', '', 'card-head');
-    title.append(element('h3', item.name));
+    const title = element('div', '', 'library-select');
+    const select = element('input');
+    select.type = 'checkbox';
+    select.dataset.poolSelect = item.name;
+    select.setAttribute('aria-label', '选择订阅 ' + item.name);
+    select.addEventListener('change', () => {
+      if (select.checked) selectedPools.add(item.name);
+      else selectedPools.delete(item.name);
+      updateBatchControls();
+    });
+    title.append(select, element('h3', item.name));
     const sourceInfo = element('small', (item.nodes ?? 0) + ' 个有效节点 · ' + (item.localOnly ? '仅本地同步'
       : item.mode === 'remote' ? item.sourceLabel ?? '上游订阅' : '自建节点池'));
     const identity = element('div', '', 'library-identity');
     identity.append(title, sourceInfo);
-    const path = '/desk/sub/' + encodeURIComponent(item.name);
+    const path = poolPath(item.name);
     const schedule = element('div', '', 'library-schedule');
     if (item.health?.state) {
       const health = element('span', { HEALTHY: '正常', WARNING: '预警', INVALID: '失效' }[item.health.state], 'pill health-dot');
@@ -383,24 +480,24 @@ export const kvPage = page(shell, String.raw`
       if (!change.hidden) next.focus();
     });
     const remove = button('删除', 'danger', async () => {
+      if (batchBusy || pendingPools.has(item.name)) return;
       if (!confirm('确定删除订阅「' + item.name + '」？')) return;
       remove.disabled = true;
       try {
-        await api('/desk/sub/' + encodeURIComponent(item.name), 'DELETE');
-        card.remove();
-        if (lastLink?.name === item.name) {
-          lastLink = undefined;
-          get('link-panel').hidden = true;
-        }
+        await changePool(item.name, true);
+        removeSnapshot(item.name);
         updateListCount();
+        updateBatchControls();
+        globalThis.dispatchEvent(new Event('desk-snapshots-loaded'));
         report('list-status', '已删除：' + item.name, 'success');
       } catch (error) { report('list-status', '删除失败：' + error.message, 'error'); }
       finally { remove.disabled = false; }
     });
     const fetchNow = button('立即抓取（更新节点与流量）', 'primary', async () => {
+      if (batchBusy || pendingPools.has(item.name)) return;
       fetchNow.disabled = true;
       try {
-        await api(path + '/refresh', 'POST');
+        await changePool(item.name, false);
         await refreshList();
         report('list-status', '已更新：' + item.name, 'success');
       } catch (error) {
@@ -408,7 +505,7 @@ export const kvPage = page(shell, String.raw`
         report('list-status', error.message, 'error');
       } finally { fetchNow.disabled = false; }
     });
-    if (item.mode === 'remote' && !item.localOnly) actions.append(fetchNow);
+    if (canFetchPool(item)) actions.append(fetchNow);
     actions.append(button('本地同步', item.localOnly ? 'primary' : 'secondary', () => openSync(item)),
       button('编辑来源', 'secondary', async () => {
       try {
@@ -439,20 +536,27 @@ export const kvPage = page(shell, String.raw`
   let refreshVersion = 0;
   async function refreshList() {
     const version = ++refreshVersion;
-    const control = get('refresh-list');
-    control.disabled = true; report('list-status', '正在加载…');
+    listLoading = true;
+    updateBatchControls();
+    report('list-status', '正在加载…');
     try {
       const data = await api('/desk/list');
       if (version !== refreshVersion) return;
       const items = Array.isArray(data.subscriptions) ? data.subscriptions : [];
       desk.snapshots = items;
+      const available = new Set(items.map(item => item.name));
+      for (const name of selectedPools) if (!available.has(name)) selectedPools.delete(name);
       get('subscription-list').replaceChildren(...items.map(snapshotCard));
       updateListCount();
+      updateBatchControls();
       globalThis.dispatchEvent(new Event('desk-snapshots-loaded'));
     } catch (error) {
       if (version === refreshVersion) report('list-status', '加载失败：' + error.message, 'error');
     } finally {
-      if (version === refreshVersion) control.disabled = false;
+      if (version === refreshVersion) {
+        listLoading = false;
+        updateBatchControls();
+      }
     }
   }
   desk.refreshSnapshots = refreshList;
@@ -496,7 +600,14 @@ export const kvPage = page(shell, String.raw`
     } catch (error) { report('library-sync-status', error.message, 'error'); }
     finally { control.disabled = false; }
   });
-  get('refresh-list').addEventListener('click', refreshList);
+  get('library-select-all').addEventListener('change', event => {
+    selectedPools.clear();
+    if (event.target.checked) for (const item of desk.snapshots) selectedPools.add(item.name);
+    updateBatchControls();
+  });
+  get('library-fetch-batch').addEventListener('click', () => runSnapshotBatch(false));
+  get('library-delete-batch').addEventListener('click', () => runSnapshotBatch(true));
+  get('refresh-list').addEventListener('click', () => { if (!batchBusy) return refreshList(); });
   refreshList();
   function updateLibraryForm() {
     const manual = get('library-mode').value === 'manual';
