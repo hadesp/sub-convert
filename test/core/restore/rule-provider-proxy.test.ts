@@ -61,12 +61,11 @@ describe('HTTP rule provider download proxy defaults', () => {
                 'rule-providers': {
                     private: { type: 'http', behavior: 'classical', path: './providers/123_domain.yaml', url: source + 'private.mrs', interval: 86400 },
                     private_2: { type: 'http', behavior: 'domain', url: source + 'private.mrs', interval: 86400 },
-                    ads: { type: 'http', behavior: 'classical', url: source + 'category-ads-all.mrs', interval: 86400 },
                     BanAD: { type: 'http', behavior: 'classical', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml' },
                     ai
                 },
                 rules: ['RULE-SET,private,🎯 全球直连', 'GEOIP,private,🎯 全球直连,no-resolve', 'RULE-SET,BanAD,🛑 广告过滤',
-                    'RULE-SET,ads,🛑 广告过滤', 'RULE-SET,private_2,♻️ 自动选择', 'RULE-SET,ai,♻️ 自动选择', 'MATCH,🎯 全球直连']
+                    'RULE-SET,private_2,♻️ 自动选择', 'RULE-SET,ai,♻️ 自动选择', 'MATCH,🎯 全球直连']
             });
         }));
         const url = new URL('https://worker.example/sub');
@@ -77,11 +76,11 @@ describe('HTTP rule provider download proxy defaults', () => {
         const proxy = '♻️ 自动选择';
         expect(config['rule-providers']).toEqual({
             private: { type: 'http', behavior: 'domain', format: 'mrs', path: './providers/123_domain.mrs', url: source + 'private.mrs', interval: 86400, proxy },
-            ads: { type: 'http', behavior: 'domain', format: 'mrs', path: './providers/ads_domain.mrs', url: source + 'category-ads-all.mrs', interval: 86400, proxy },
+            'category-ads-all': { type: 'http', behavior: 'domain', format: 'mrs', path: './providers/category-ads-all_domain.mrs', url: source + 'category-ads-all.mrs', interval: 86400, proxy },
             ai: { ...ai, proxy }
         });
         expect(config.rules).toEqual(['RULE-SET,private,🎯 全球直连', 'GEOIP,private,🎯 全球直连,no-resolve',
-            'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连', 'RULE-SET,ads,🛑 广告过滤',
+            'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连', 'RULE-SET,category-ads-all,🛑 广告过滤',
             'RULE-SET,private,♻️ 自动选择', 'RULE-SET,ai,♻️ 自动选择', 'MATCH,🎯 全球直连']);
     });
 

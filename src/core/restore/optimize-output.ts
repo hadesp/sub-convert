@@ -50,34 +50,46 @@ export function optimizeClashOutput(config: ClashType): void {
     if (!names.has('🎯 全球直连')) return;
     let rules = (config.rules ?? []).filter((rule: string) => !/^DOMAIN-SUFFIX,(?:edu\.cn|cn),/.test(rule))
         .map((rule: string) => rule === 'GEOIP,cn,🎯 全球直连,no-resolve' ? 'GEOIP,cn,🎯 全球直连' : rule);
-    const privateMrs = 'RULE-SET,' + mrs.get(geositeMrs + 'private.mrs') + ',🎯 全球直连';
+    const privateProvider = mrs.get(geositeMrs + 'private.mrs');
+    const privateMrs = privateProvider && 'RULE-SET,' + privateProvider + ',🎯 全球直连';
     const privateIndex = rules.findIndex((rule: string) => rule === 'GEOSITE,private,🎯 全球直连' || rule === privateMrs);
     let position = privateIndex + 1;
     if (/^GEOIP,private,/.test(rules[position] ?? '')) position++;
     rules.splice(position, 0, 'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连');
 
     const providers = config['rule-providers'] ?? {};
-    const adsMrs = 'RULE-SET,' + mrs.get(geositeMrs + 'category-ads-all.mrs') + ',🛑 广告过滤';
-    const hasAdsMrs = rules.includes(adsMrs);
-    const adsReplacement = hasAdsMrs ? adsMrs : rules.includes(privateMrs) ? undefined : adsRule;
+    const adsUrl = geositeMrs + 'category-ads-all.mrs';
+    let adsProvider = mrs.get(adsUrl);
+    const explicitAdsMrs = adsProvider && 'RULE-SET,' + adsProvider + ',🛑 广告过滤';
+    const useAdsMrs = adsProvider !== undefined || (privateMrs !== undefined && rules.includes(privateMrs));
+    const adsReplacement = () => {
+        if (!useAdsMrs) return adsRule;
+        if (adsProvider === undefined) {
+            adsProvider = 'category-ads-all';
+            for (let suffix = 2; Object.hasOwn(providers, adsProvider); suffix++) adsProvider = 'category-ads-all_' + suffix;
+            providers[adsProvider] = { type: 'http', behavior: 'domain', format: 'mrs', url: adsUrl,
+                path: './providers/' + adsProvider + '_domain.mrs', interval: 86400, proxy: '♻️ 自动选择' };
+        }
+        return 'RULE-SET,' + adsProvider + ',🛑 广告过滤';
+    };
     const removed = new Set<string>();
     const normalized: string[] = [];
     let adsAdded = false;
     const addAds = () => {
-        if (!adsAdded && adsReplacement && names.has('🛑 广告过滤')) {
-            normalized.push(adsReplacement);
+        if (!adsAdded && names.has('🛑 广告过滤')) {
+            normalized.push(adsReplacement());
             adsAdded = true;
         }
     };
-    // Standard non-expanded BanAD is replaced by the geosite database. Keep the
-    // separate application provider so its independent panel switch still works.
+    // Keep the standard ad category and the independent application provider
+    // when switching the Full template from GeoSite to MRS.
     for (const rule of rules) {
         const fields = rule.split(',');
         const provider = fields[0] === 'RULE-SET' ? providers[fields[1]] : undefined;
-        if (adsReplacement && fields[2] === '🛑 广告过滤' && provider?.url
+        if (fields[2] === '🛑 广告过滤' && provider?.url
             && /^https:\/\/raw\.githubusercontent\.com\/ACL4SSR\/ACL4SSR\/master\/Clash\/Providers\/BanAD\.yaml$/.test(provider.url)) {
             addAds(); removed.add(fields[1]);
-        } else if ((adsReplacement && rule === adsRule) || (hasAdsMrs && rule === adsMrs)) addAds();
+        } else if (rule === adsRule || rule === explicitAdsMrs) addAds();
         else normalized.push(rule);
     }
     // Only collapse large contiguous bulk domain runs. Keep exact-domain/IP
@@ -90,11 +102,10 @@ export function optimizeClashOutput(config: ClashType): void {
         let end = i + 1;
         while (end < normalized.length && /^(?:DOMAIN-SUFFIX|DOMAIN-KEYWORD),[^,]+,/.test(normalized[end])
             && normalized[end].split(',').at(-1) === target) end++;
-        if (end - i < 32 || target === '🛑 广告过滤' && !adsReplacement) {
-            rules.push(...normalized.slice(i, end)); i = end; continue;
-        }
+        if (end - i < 32) { rules.push(...normalized.slice(i, end)); i = end; continue; }
         if (target === '🛑 广告过滤') {
-            if (adsReplacement && !rules.includes(adsReplacement)) rules.push(adsReplacement);
+            const replacement = adsReplacement();
+            if (!rules.includes(replacement)) rules.push(replacement);
         } else {
             let name = Object.keys(providers).find(name => providers[name].url === programUrl);
             if (!name) {
