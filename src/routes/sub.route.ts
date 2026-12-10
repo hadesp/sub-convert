@@ -8,7 +8,7 @@ import { profileProvider, profileSources } from '../services/profile-providers';
 import { keyMatches, readConvertAuth } from '../services/desk-security';
 import { customRulesKey, readHostedTemplate } from '../services/desk-templates';
 import { auditSuccess } from '../services/desk-audit';
-import { matchesKey, privateKvHeaders } from '../shared/kvAuth';
+import { getMasterKey, headerKey, matchesKey, privateKvHeaders } from '../shared/kvAuth';
 import { cachedPrivateOutput } from '../core/confuse/public-cache';
 import { emptySite404 } from '../shared/notFound';
 
@@ -16,23 +16,27 @@ export const subRoute = new Hono<AppBindings>();
 
 subRoute.get('/sub', async c => {
     const config = await readConvertAuth(c.env.SUB_KV);
-    const protectedRoute = config.enabled && config.headerAuthEnabled;
-    if (protectedRoute && !keyMatches(c.req.raw.headers, config.authHeaderName, config.profileKey)) return emptySite404(c);
+    const dedicated = config.enabled && config.headerAuthEnabled;
+    const authorized = dedicated
+        ? keyMatches(c.req.raw.headers, config.authHeaderName, config.profileKey)
+        : matchesKey(headerKey(c.req.raw.headers), await getMasterKey(c.env));
+    if (!authorized) return emptySite404(c);
+    privateKvHeaders(c);
     let request = c.req.raw;
-    if (protectedRoute && /^user-agent$/i.test(config.authHeaderName)) {
+    if (dedicated && /^user-agent$/i.test(config.authHeaderName)) {
         const headers = new Headers(request.headers);
         headers.delete('User-Agent');
         request = new Request(request, { headers });
     }
     const recipient = config.enabled && config.ageEnabled ? config.agePublicKey : undefined;
     const produce = () => new UrlController(new UrlService(c.get('repo'))).toSub(c, request, undefined, {
-        allowColdWrite: protectedRoute, recipient
+        allowColdWrite: true, recipient
     });
     const url = new URL(request.url);
     const result = recipient && url.searchParams.get('refresh') !== '1'
         ? await cachedPrivateOutput(url.origin, JSON.stringify(['online', url.search, recipient, request.headers.get('User-Agent')]), produce)
         : await produce();
-    if (result.status === 200 && protectedRoute) auditSuccess(c, '/sub');
+    if (result.status === 200) auditSuccess(c, '/sub');
     return result;
 });
 
@@ -78,7 +82,7 @@ subRoute.get('/sub/profile/:id', async c => {
 subRoute.get('/sub/provider/:id/:slot', async c => {
     const { id, slot } = c.req.param();
     const kv = c.env.SUB_KV;
-    if (!kv || !isProfileId(id) || !isProfileId(slot) || !c.req.header('X-Key')) return emptySite404(c);
+    if (!kv || !isProfileId(id) || !isProfileId(slot)) return emptySite404(c);
     const [profile, key] = await Promise.all([readProfile(kv, id), readProfileKey(kv, id)]);
     if (!profile?.enabled || !key) return emptySite404(c);
     const response = await profileProvider(kv, profile, key, slot, c.req.raw);

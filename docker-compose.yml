@@ -21,6 +21,7 @@ services:
             #     https://example.com/custom.ini
             # LOCK_BACKEND: 'false'
             CHUNK_COUNT: '20'
+            ADMIN_KEY: ${ADMIN_KEY:-}
             # ---- 短链服务 ----
             DATABASE_DRIVER: sqlite
             SQLITE_PATH: /data/sub-convert.sqlite

@@ -108,7 +108,8 @@ async function convert(count: number, modernTaiwanName = false): Promise<ClashTy
     request.searchParams.set('target', 'clash');
     request.searchParams.set('url', sources.join('|'));
     request.searchParams.set('exclude', '(?i)(官网|公告)');
-    const response = await app.fetch(new Request(request, { headers: { 'User-Agent': 'clash.meta/pool-test' } }), {} as Env);
+    const response = await app.fetch(new Request(request, { headers: { 'User-Agent': 'clash.meta/pool-test', 'X-Key': 'converter-fixture' } }),
+        { ADMIN_KEY: 'converter-fixture' } as Env);
     const body = await response.text();
     expect(response.status, body).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');

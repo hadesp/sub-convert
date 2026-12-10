@@ -15,8 +15,6 @@ export const deskProfilePanel = String.raw`
           <h2 id="profile-detail-title">档案设置</h2>
           <div class="actions">
             <button id="profile-copy" class="btn-secondary" type="button">复制订阅链接</button>
-            <button id="header-copy" class="btn-secondary" type="button">复制请求头</button>
-            <button id="profile-ua-copy" class="btn-secondary" type="button">复制 Nikki 暗号</button>
           </div>
         </div>
         <div class="desk-fields">
@@ -31,33 +29,47 @@ export const deskProfilePanel = String.raw`
         <button id="slot-add" class="btn-secondary add-slot" type="button">＋ 添加槽位</button>
       </section>
       <details class="card advanced" id="profile-advanced">
-        <summary>高级转换与安全参数</summary>
+        <summary>客户端模式与门禁</summary>
         <div class="advanced-content">
-          <div class="actions">
-            <button id="profile-openclash" class="btn-secondary" type="button">OpenClash 预设</button>
-            <button id="profile-nikki" class="btn-secondary" type="button">Nikki 预设</button>
-            <button id="profile-mixin" class="btn-secondary" type="button">复制 Nikki Mixin</button>
-          </div>
-          <div class="actions">
+          <fieldset class="client-modes" aria-label="客户端模式">
+            <label><input type="radio" name="client-mode" value="openclash"><span><strong>OpenClash</strong><small>请求头门禁 · 推荐</small></span></label>
+            <label><input type="radio" name="client-mode" value="nikki"><span><strong>Nikki</strong><small>User-Agent 暗号</small></span></label>
+            <label><input type="radio" name="client-mode" value="url"><span><strong>通用 URL</strong><small>参数门禁</small></span></label>
+            <label><input type="radio" name="client-mode" value="custom"><span><strong>高级自定义</strong><small>组合门禁</small></span></label>
+          </fieldset>
+          <div id="profile-gate-switches" class="actions" hidden>
             <label class="switch"><input id="profile-header" type="checkbox" role="switch">请求头门禁</label>
             <label class="switch"><input id="profile-ua-enabled" type="checkbox" role="switch">User-Agent 暗号</label>
             <label class="switch"><input id="profile-query" type="checkbox" role="switch">URL 参数门禁</label>
-            <label class="switch"><input id="profile-sanitize" type="checkbox" role="switch">清洗节点名称</label>
           </div>
           <div class="desk-fields">
-            <label>转换目标<select id="profile-target"><option value="clash">Clash / Mihomo (OpenClash)</option><option value="clashr">ClashR</option></select></label>
-            <label>请求头名称<input id="profile-header-name" placeholder="X-Key" autocomplete="off"></label>
-            <label>自定义档案密钥<input id="profile-key" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="留空则生成或沿用密钥"></label>
-            <label>User-Agent 暗号<input id="profile-ua-secret" type="password" autocomplete="new-password" placeholder="留空自动生成"></label>
-            <label>Age 加密模式<select id="profile-age-mode"><option value="off">关闭</option><option value="top">顶层配置</option>
-              <option value="providers">子节点池</option><option value="both">顶层与子节点池</option></select></label>
-            <label class="field-wide">Age 公钥<input id="profile-age-key" placeholder="age1…" autocomplete="off" spellcheck="false"></label>
-            <div class="actions field-wide"><button id="profile-age-generate" class="btn-secondary" type="button">生成 Age 密钥对</button>
-              <button id="profile-ua-generate" class="btn-secondary" type="button">生成 Nikki 暗号</button></div>
-            <label>包含规则<input id="profile-include" maxlength="2048"></label>
-            <label>排除规则<input id="profile-exclude" maxlength="2048"></label>
+            <label id="profile-header-row">请求头名称<input id="profile-header-name" placeholder="X-Key" autocomplete="off"></label>
+            <label id="profile-key-row">档案密钥<input id="profile-key" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="留空则生成或沿用密钥"></label>
+            <div id="profile-header-actions" class="field-wide">
+              <button id="header-copy" class="btn-secondary" type="button">复制完整请求头（X-Key: 密钥）</button>
+              <p class="hint">将这行请求头填入 OpenClash 的订阅请求头设置。</p>
+            </div>
+            <label id="profile-ua-row" class="field-wide">User-Agent 暗号<input id="profile-ua-secret" type="password" autocomplete="new-password" placeholder="留空自动生成"></label>
+            <div id="profile-ua-actions" class="actions field-wide">
+              <button id="profile-ua-generate" class="btn-secondary" type="button">生成暗号</button>
+              <button id="profile-ua-copy" class="btn-secondary" type="button">复制暗号</button>
+              <button id="profile-mixin" class="btn-secondary" type="button">复制 Nikki Mixin</button>
+            </div>
           </div>
-          <div class="convert-options" id="profile-options"></div>
+          <details id="profile-age-settings" class="profile-extra">
+            <summary>Age 公钥与转换设置</summary>
+            <div class="desk-fields">
+              <label>Age 加密模式<select id="profile-age-mode"><option value="off">关闭</option><option value="top">顶层配置</option>
+                <option value="providers">子节点池</option><option value="both">顶层与子节点池</option></select></label>
+              <label>Age 公钥<input id="profile-age-key" placeholder="age1…" autocomplete="off" spellcheck="false"></label>
+              <div class="actions field-wide"><button id="profile-age-generate" class="btn-secondary" type="button">生成 Age 密钥对</button>
+                <label class="switch"><input id="profile-sanitize" type="checkbox" role="switch">清洗节点名称</label></div>
+              <label>转换目标<select id="profile-target"><option value="clash">Clash / Mihomo (OpenClash)</option><option value="clashr">ClashR</option></select></label>
+              <label>包含规则<input id="profile-include" maxlength="2048"></label>
+              <label>排除规则<input id="profile-exclude" maxlength="2048"></label>
+            </div>
+            <div class="convert-options" id="profile-options"></div>
+          </details>
         </div>
       </details>
       <div class="card save-bar">
@@ -96,7 +108,7 @@ export const deskAlertsPanel = String.raw`
 <section class="card" aria-labelledby="alerts-title">
   <div class="card-head"><div><h2 id="alerts-title">定时告警与邮件通知</h2><p>设置巡检阈值和告警接收方式。</p></div></div>
   <form id="alert-settings" class="stack">
-    <label class="switch"><input id="alert-enabled" type="checkbox" role="switch">启用定时告警</label>
+    <label class="switch"><input id="alert-enabled" type="checkbox" role="switch">启用邮件 / Webhook 告警</label>
     <div class="desk-fields">
       <label>发件地址<input id="alert-sender" type="email" required></label>
       <label>收件地址<input id="alert-recipient" type="email" required></label>
@@ -120,15 +132,14 @@ export const deskProfileScript = String.raw`
   const pathFor = id => profilesPath + '/' + encodeURIComponent(id);
   const choices = [['emoji', 'Emoji'], ['udp', 'UDP'], ['sort', '排序'], ['scv', '跳过证书校验']];
   const states = { HEALTHY: '正常', WARNING: '预警', INVALID: '失效', PENDING: '未检测' };
-  const severity = { HEALTHY: 0, WARNING: 1, INVALID: 2 };
   let profiles = [], active, dashboard = { profiles: [], alerts: [] };
-  let dashboardVersion = 0, scanInProgress = false;
+  let dashboardVersion = 0, scanInProgress = false, expandedSlot;
 
   function badge(label, className = '') {
     return element('span', label, 'pill' + (className ? ' ' + className : ''));
   }
   function healthBadge(state = 'PENDING') {
-    const pill = badge(states[state]);
+    const pill = badge(states[state], 'health-dot');
     pill.dataset.health = state;
     return pill;
   }
@@ -154,6 +165,7 @@ export const deskProfileScript = String.raw`
     return dashboard.profiles.flatMap(profile => profile.slots.filter(slot => slot.enabled).map(slot => ({ profile, slot })));
   }
   function progressPercent(status) {
+    if (status?.remainingPercent != null) return Math.round(status.remainingPercent);
     return status?.totalBytes > 0 && status.remainingBytes != null
       ? Math.max(0, Math.min(100, Math.round(status.remainingBytes * 100 / status.totalBytes))) : null;
   }
@@ -169,30 +181,35 @@ export const deskProfileScript = String.raw`
     const line = element('div', '', 'health-mini');
     line.append(healthBadge(state));
     const remaining = progressPercent(status);
-    if (remaining !== null) line.append(progressBar(remaining), element('small', remaining + '%'));
+    if (remaining !== null) line.append(progressBar(remaining));
+    if (status) {
+      line.append(element('small', (status.nodes ?? '–') + ' 个节点'),
+        element('small', '余 ' + desk.formatBytes(status.remainingBytes) + (remaining === null ? '' : ' · ' + remaining + '%')));
+    }
     box.append(line);
-    if (compact || !status) return box;
+    if (!status) return box;
     const remainingTime = status.expire == null ? null : status.expire * 1000 - Date.now();
     const countdown = remainingTime === null ? '未知' : remainingTime <= 0 ? '已到期'
       : remainingTime < 86400000 ? Math.ceil(remainingTime / 3600000) + ' 小时' : Math.ceil(remainingTime / 86400000) + ' 天';
-    const timestamp = status.checkedAt ? new Date(status.checkedAt).toLocaleString('zh-CN') : '未检测';
-    const latency = status.latencyMs == null ? '' : ' · ' + status.latencyMs + ' ms';
-    box.append(element('small', '距到期 ' + countdown + ' · ' + timestamp + latency));
+    box.append(element('small', '到期 ' + countdown + (status.localOnly ? ' · 仅本地同步' : '')));
+    if (compact) return box;
+    box.append(element('small', '检测于 ' + formatCheckTime(status.checkedAt)));
     if (status.reasons?.length) box.append(element('small', status.reasons.join('、')));
     return box;
   }
-  function syncSnapshotStatuses() {
-    const statuses = new Map();
-    for (const { slot } of trackedStatuses()) {
-      if (!slot.storedName || !slot.status) continue;
-      const prior = statuses.get(slot.storedName);
-      if (!prior || severity[slot.status.state] > severity[prior.state]) statuses.set(slot.storedName, slot.status);
-    }
-    for (const card of document.querySelectorAll('[data-stored-subscription]')) {
-      card.querySelector('.desk-status')?.remove();
-      const state = statuses.get(card.dataset.storedSubscription);
-      if (state) card.append(statusBlock(state));
-    }
+  function formatCheckTime(value) {
+    return value ? new Date(value).toLocaleString('zh-CN') : '尚无记录';
+  }
+  function fillInspection(inspection) {
+    if (!inspection) return;
+    get('inspection-enabled').checked = inspection.enabled;
+    get('inspection-cycle').value = inspection.intervalHours;
+    get('inspection-cycle').disabled = !inspection.enabled;
+    get('inspection-last').textContent = formatCheckTime(inspection.lastCheckAt);
+    get('inspection-last-auto').textContent = formatCheckTime(inspection.auto?.checkedAt);
+    get('inspection-next').textContent = inspection.enabled ? formatCheckTime(inspection.nextAutoAt) : '已关闭';
+    const health = get('desk-health');
+    health.title = '上次检测 ' + formatCheckTime(inspection.lastCheckAt);
   }
   function renderDashboard() {
     const overview = get('status-overview'), banner = get('desk-alert-banner');
@@ -209,8 +226,9 @@ export const deskProfileScript = String.raw`
       row.dataset.slotId = slot.id;
       const title = element('div', '', 'status-title');
       title.append(element('h3', slot.name), element('small', profile.name + ' · 槽位 ' + slot.slot));
-      row.append(title, statusBlock(slot.status));
-      const identifier = JSON.stringify([profile.id, slot.name]);
+      row.append(title, statusBlock(slot.status),
+        button('单独重测', 'secondary', event => scan(event.currentTarget, profile.id, slot.id)));
+      const identifier = JSON.stringify([profile.id, slot.id]);
       if (!rows.has(identifier)) rows.set(identifier, row);
       list.append(row);
     }
@@ -220,7 +238,7 @@ export const deskProfileScript = String.raw`
       card.dataset.health = state;
       card.append(element('small', states[state]), element('strong', String(count)));
       stats.append(card);
-      if (state !== 'PENDING') get('health-' + state.toLowerCase()).textContent = String(count);
+      get('health-' + state.toLowerCase()).textContent = String(count);
     }
     if (!entries.length) list.append(element('p', '启用档案槽位后，这里会显示巡检状态。', 'hint'));
     overview.replaceChildren(stats, list);
@@ -236,7 +254,7 @@ export const deskProfileScript = String.raw`
         const item = element('li');
         const link = button(alert.profile + ' / ' + alert.slot + ' · ' + states[alert.state] + ' · ' + alert.reasons.join('、'), 'ghost', () => {
           desk.selectTab('monitor', { historyEntry: true });
-          const row = rows.get(JSON.stringify([alert.profileId, alert.slot]));
+          const row = rows.get(JSON.stringify([alert.profileId, alert.slotId]));
           row?.focus({ preventScroll: true });
           row?.scrollIntoView({ block: 'nearest' });
         });
@@ -247,14 +265,15 @@ export const deskProfileScript = String.raw`
     } else {
       delete banner.dataset.health;
     }
-    syncSnapshotStatuses();
+    fillInspection(dashboard.inspection);
   }
-  async function loadDashboard(refresh = false) {
+  async function loadDashboard(refresh = false, profileId, slotId) {
     if (scanInProgress) return;
     if (refresh) scanInProgress = true;
     const version = ++dashboardVersion;
     try {
-      const latest = await api(refresh ? '/desk/sub-status/refresh' : '/desk/sub-status', refresh ? 'POST' : 'GET');
+      const query = profileId ? '?' + new URLSearchParams({ profileId, slotId }) : '';
+      const latest = await api(refresh ? '/desk/sub-status/refresh' + query : '/desk/sub-status', refresh ? 'POST' : 'GET');
       if (version !== dashboardVersion) return;
       dashboard = latest;
       renderDashboard();
@@ -273,7 +292,10 @@ export const deskProfileScript = String.raw`
     const saved = new Map(dashboard.profiles.find(profile => profile.id === active?.id)?.slots.map(slot => [slot.id, slot.status]) ?? []);
     for (const node of get('profile-slots').querySelectorAll('[data-slot-health]')) {
       const slot = active?.slots.find(item => item.id === node.dataset.slotHealth);
-      node.replaceChildren(slot?.enabled ? statusBlock(saved.get(slot.id), true) : badge('已停用'));
+      const pool = desk.snapshots.find(item => item.name === slot?.storedName);
+      const status = saved.get(slot?.id);
+      const metrics = pool && (!status || status.fetchedAt !== pool.fetchedAt) ? pool.health : status;
+      node.replaceChildren(slot?.enabled ? statusBlock(metrics, true) : badge('已停用'));
     }
   }
   function renderSlots() {
@@ -281,7 +303,8 @@ export const deskProfileScript = String.raw`
     container.replaceChildren();
     if (!active) return;
     get('slot-add').disabled = active.slots.length >= 32;
-    if (!active.slots.length) container.append(element('p', '暂无槽位。添加后可设置上游链接或关联固化订阅。', 'slot-empty'));
+    if (!active.slots.length) container.append(element('p', '添加槽位后请选择一个固化节点池。', 'slot-empty'));
+    let enabledOrder = 0;
     active.slots.forEach((slot, index) => {
       const card = element('article', '', 'slot-row');
       card.dataset.slotId = slot.id;
@@ -289,9 +312,64 @@ export const deskProfileScript = String.raw`
       const [roleName, roleTitle] = role(index);
       const pill = badge(roleTitle); pill.dataset.role = roleName;
       labels.append(element('span', '#' + (index + 1), 'slot-number'), pill);
-      const status = element('div', '', 'health-mini');
+      if (slot.enabled) enabledOrder++;
+      const name = element('div', '', 'slot-identity');
+      const poolCode = slot.enabled ? 'pool-' + letters(enabledOrder) : '已停用';
+      const poolName = element('small', slot.storedName || '待关联节点池');
+      name.append(element('strong', poolCode), poolName);
+      const status = element('div', '', 'slot-health');
       status.dataset.slotHealth = slot.id;
       const tools = element('div', '', 'actions slot-tools');
+      const fields = element('div', '', 'slot-fields');
+      fields.id = 'slot-editor-' + slot.id;
+      fields.hidden = expandedSlot !== slot.id;
+      const adjust = button(fields.hidden ? '编辑' : '收起', 'ghost', () => {
+        expandedSlot = expandedSlot === slot.id ? undefined : slot.id;
+        for (const panel of container.querySelectorAll('.slot-fields')) {
+          panel.hidden = panel.id !== 'slot-editor-' + expandedSlot;
+          const trigger = panel.parentElement.querySelector('[data-slot-expand]');
+          trigger.setAttribute('aria-expanded', String(!panel.hidden));
+          trigger.textContent = panel.hidden ? '编辑' : '收起';
+        }
+      });
+      adjust.dataset.slotExpand = '';
+      adjust.setAttribute('aria-controls', fields.id);
+      adjust.setAttribute('aria-expanded', String(!fields.hidden));
+      adjust.setAttribute('aria-label', '编辑槽位 ' + (index + 1));
+      const pool = () => desk.snapshots.find(item => item.name === slot.storedName);
+      const fetchPool = button(pool()?.localOnly || pool()?.mode === 'manual' ? '本地同步' : '一键抓取', 'secondary', async () => {
+        const item = pool();
+        if (!item) return;
+        if (item.localOnly || item.mode === 'manual') { desk.openPoolSync(item); return; }
+        fetchPool.disabled = true;
+        fetchPool.setAttribute('aria-busy', 'true');
+        try {
+          await api('/desk/sub/' + encodeURIComponent(item.name) + '/refresh', 'POST');
+          await desk.refreshSnapshots();
+          report('profile-message', item.name + ' 的节点和流量已更新。', 'success');
+        } catch (error) {
+          await desk.refreshSnapshots();
+          report('profile-message', error.message, 'error');
+        } finally { fetchPool.disabled = false; fetchPool.removeAttribute('aria-busy'); }
+      }, { disabled: !pool() });
+      tools.append(fetchPool, toggle('启用', slot.enabled, checked => { slot.enabled = checked; renderSlots(); }), adjust);
+      top.append(labels, name, status, tools);
+      card.append(top, fields);
+      const nameField = field(fields, '槽位显示名称', 'text', slot.name, value => { slot.name = value; });
+      nameField.maxLength = 80;
+      const bind = element('label', '关联订阅库'), select = element('select');
+      const missing = slot.storedName && !pool() ? [option(slot.storedName, slot.storedName)] : [];
+      select.append(option('', '选择节点池'), ...missing, ...desk.snapshots.map(item => option(item.name, item.name)));
+      select.value = slot.storedName || '';
+      select.addEventListener('change', () => {
+        slot.mode = 'once'; slot.storedName = select.value;
+        poolName.textContent = slot.storedName || '待关联节点池';
+        fetchPool.disabled = !pool();
+        fetchPool.textContent = pool()?.localOnly || pool()?.mode === 'manual' ? '本地同步' : '一键抓取';
+        renderSlotStatuses();
+      });
+      bind.append(select); fields.append(bind);
+      const editTools = element('div', '', 'slot-bottom actions');
       function rowControl(key, symbol, title, action, disabled = false) {
         const control = button(symbol, key === 'remove' ? 'danger' : 'ghost', action, { label: title, disabled });
         control.dataset.slotAction = key;
@@ -305,53 +383,22 @@ export const deskProfileScript = String.raw`
         const control = current.querySelector('[data-slot-action="' + command + '"]:not(:disabled)');
         (control ?? current.querySelector('input'))?.focus();
       }
-      tools.append(
-        toggle('启用', slot.enabled, checked => { slot.enabled = checked; renderSlotStatuses(); }),
+      editTools.append(
         rowControl('up', '↑', '上移槽位 ' + (index + 1), () => move(-1, 'up'), index === 0),
         rowControl('down', '↓', '下移槽位 ' + (index + 1), () => move(1, 'down'), index === active.slots.length - 1),
         rowControl('remove', '×', '移除槽位 ' + (index + 1), () => {
-          active.slots.splice(index, 1); renderSlots(); get('slot-add').focus();
+          active.slots.splice(index, 1); expandedSlot = undefined; renderSlots(); get('slot-add').focus();
         })
       );
-      top.append(labels, status, tools);
-      const fields = element('div', '', 'slot-fields');
-      const name = field(fields, '订阅名称', 'text', slot.name, value => { slot.name = value; });
-      name.required = true; name.maxLength = 80;
-      const mode = element('label', '刷新方式'), select = element('select');
-      select.append(option('auto', '定期刷新 (auto)'), option('once', '单次固化 (once)'));
-      select.value = slot.mode;
-      select.addEventListener('change', () => {
-        slot.mode = select.value;
-        renderSlots();
-        container.children[index].querySelector('select')?.focus();
-      });
-      mode.append(select); fields.append(mode);
-      card.append(top, fields);
-      if (slot.mode === 'auto') {
-        field(fields, '上游链接', 'url', slot.url || '', value => { slot.url = value; }).required = true;
-        const interval = field(fields, '更新间隔（秒）', 'number', slot.interval ?? 14400, value => { slot.interval = value; });
-        interval.required = true; interval.min = 1; interval.step = 1;
-      } else {
-        const nameField = field(fields, '已固化订阅名', 'text', slot.storedName || '', value => { slot.storedName = value; });
-        nameField.required = true;
-        const sourceField = field(fields, '单次抓取链接（可选）', 'url', slot.captureUrl ?? slot.url ?? '', value => { slot.captureUrl = value; });
-        const bottom = element('div', '', 'slot-bottom');
-        const capture = button('单次抓取 / 关联', 'secondary', async () => {
-          if (!nameField.reportValidity() || !sourceField.reportValidity()) return;
-          capture.disabled = true;
-          try {
-            await api(profilesPath + '/capture', 'POST', { storedName: slot.storedName, url: sourceField.value.trim() || undefined });
-            slot.captureUrl = ''; slot.url = ''; sourceField.value = '';
-            report('profile-message', '已保存固化订阅。保存档案后，槽位设置将生效。', 'success');
-            await desk.refreshSnapshots();
-          } catch (error) { report('profile-message', error.message, 'error'); }
-          finally { capture.disabled = false; }
-        });
-        bottom.append(capture); card.append(bottom);
-      }
+      fields.append(editTools);
       container.append(card);
     });
     renderSlotStatuses();
+  }
+  function letters(number) {
+    let result = '';
+    for (; number > 0; number = Math.floor((number - 1) / 26)) result = String.fromCharCode(97 + (number - 1) % 26) + result;
+    return result;
   }
   function renderProfileNavigation() {
     const nav = get('profile-nav');
@@ -379,6 +426,7 @@ export const deskProfileScript = String.raw`
     }));
   }
   function edit(profile) {
+    expandedSlot = undefined;
     active = profile ? structuredClone(profile) : undefined;
     get('profile-editor').hidden = !active;
     get('profile-empty').hidden = !!active;
@@ -394,11 +442,17 @@ export const deskProfileScript = String.raw`
     get('profile-query').checked = active.allowQueryAuth ?? active.headerAuthOnly === false;
     get('profile-ua-enabled').checked = !!active.uaAuthEnabled;
     get('profile-ua-secret').value = active.uaSecret ?? '';
-    get('profile-ua-copy').disabled = !active.uaSecret;
     get('profile-sanitize').checked = active.sanitizeNodes !== false;
     get('profile-age-mode').value = active.ageMode ?? 'off';
     get('profile-age-key').value = active.agePublicKey ?? '';
     get('profile-key').value = '';
+    const gates = ['profile-header', 'profile-ua-enabled', 'profile-query'].map(id => get(id).checked).join(',');
+    const mode = get('profile-age-mode').value;
+    const preset = gates === 'true,false,false' && mode === 'top' ? 'openclash'
+      : gates === 'false,true,false' && mode === 'providers' ? 'nikki'
+      : gates === 'false,false,true' && mode === 'off' ? 'url' : 'custom';
+    document.querySelector('input[name="client-mode"][value="' + preset + '"]').checked = true;
+    renderClientMode();
     get('profile-target').value = active.options.target || 'clash';
     for (const filter of ['include', 'exclude']) get('profile-' + filter).value = active.options[filter] || '';
     get('profile-options').replaceChildren(...choices.map(([key, title]) => {
@@ -438,7 +492,8 @@ export const deskProfileScript = String.raw`
   });
   get('slot-add').addEventListener('click', () => {
     if (!active || active.slots.length >= 32) return;
-    active.slots.push({ id: crypto.randomUUID().replaceAll('-', ''), name: '', mode: 'auto', enabled: true, interval: 14400 });
+    expandedSlot = crypto.randomUUID().replaceAll('-', '');
+    active.slots.push({ id: expandedSlot, name: '', mode: 'once', enabled: true });
     renderSlots();
     get('profile-slots').lastElementChild.querySelector('input[type="text"]')?.focus();
   });
@@ -451,6 +506,18 @@ export const deskProfileScript = String.raw`
     if (!active) return;
     const submit = get('profile-save'); submit.disabled = true;
     try {
+      const incomplete = active.slots.find(slot => slot.mode !== 'once' || !slot.name.trim() || !slot.storedName);
+      if (incomplete) {
+        expandedSlot = incomplete.id;
+        renderSlots();
+        get('slot-editor-' + incomplete.id).querySelector(incomplete.name.trim() ? 'select' : 'input').focus();
+        throw new Error('请为每个槽位填写名称并关联一个固化节点池。');
+      }
+      if (get('profile-age-mode').value !== 'off' && !get('profile-age-key').value.trim()) {
+        get('profile-advanced').open = get('profile-age-settings').open = true;
+        get('profile-age-key').focus();
+        throw new Error('请填写现有 Age 公钥或生成密钥对。');
+      }
       const options = { target: get('profile-target').value, include: get('profile-include').value, exclude: get('profile-exclude').value };
       for (const [key] of choices) {
         const value = get('profile-opt-' + key).value;
@@ -463,8 +530,7 @@ export const deskProfileScript = String.raw`
         uaAuthEnabled: get('profile-ua-enabled').checked, uaSecret: get('profile-ua-secret').value.trim(),
         sanitizeNodes: get('profile-sanitize').checked, ageMode: get('profile-age-mode').value,
         agePublicKey: get('profile-age-key').value.trim(), profileKey: get('profile-key').value || undefined, options,
-        slots: active.slots.map(({ id, name, enabled, mode, url, interval, storedName }) =>
-          ({ id, name, enabled, mode, ...(mode === 'auto' ? { url, interval } : { storedName }) }))
+        slots: active.slots.map(({ id, name, enabled, storedName }) => ({ id, name, enabled, mode: 'once', storedName }))
       };
       const saved = await api(active.saved ? pathFor(active.id) : profilesPath, active.saved ? 'PUT' : 'POST', body);
       await loadProfiles(saved.id);
@@ -486,41 +552,53 @@ export const deskProfileScript = String.raw`
     return copy(url.href, '订阅链接');
   });
   get('header-copy').addEventListener('click', () => {
-    if (active?.profileKey) return copy((active.authHeaderName || 'X-Key') + ': ' + active.profileKey, '鉴权请求头');
+    if (active?.profileKey && !get('profile-key').value && (active.authHeaderName || 'X-Key') === (get('profile-header-name').value || 'X-Key')) {
+      return copy((active.authHeaderName || 'X-Key') + ': ' + active.profileKey, '完整请求头');
+    }
+    report('profile-message', '请先保存请求头设置，再复制。', 'error');
   });
   get('profile-ua-copy').addEventListener('click', () => {
-    if (active?.uaSecret) return copy(active.uaSecret, 'Nikki User-Agent 暗号');
+    const secret = get('profile-ua-secret').value;
+    if (secret) return copy(secret, 'Nikki User-Agent 暗号');
   });
   get('profile-ua-generate').addEventListener('click', () => {
     get('profile-ua-enabled').checked = true;
     get('profile-ua-secret').value = 'clash.meta/nikki-' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    renderClientMode();
   });
-  get('profile-openclash').addEventListener('click', () => {
-    get('profile-header').checked = true;
-    get('profile-header-name').value = 'X-Key';
-    get('profile-ua-enabled').checked = false;
-    get('profile-query').checked = false;
-    get('profile-age-mode').value = 'top';
+  function renderClientMode() {
+    const mode = document.querySelector('input[name="client-mode"]:checked')?.value;
+    const header = get('profile-header').checked;
+    const ua = get('profile-ua-enabled').checked;
+    get('profile-gate-switches').hidden = mode !== 'custom';
+    get('profile-header-row').hidden = get('profile-header-actions').hidden = !header;
+    get('profile-key-row').hidden = !header && !get('profile-query').checked;
+    get('profile-ua-row').hidden = get('profile-ua-actions').hidden = !ua;
+    get('profile-ua-copy').disabled = !get('profile-ua-secret').value;
+    get('profile-age-mode').disabled = mode !== 'custom';
+    get('header-copy').textContent = '复制完整请求头（' + (get('profile-header-name').value || 'X-Key') + ': 密钥）';
+  }
+  for (const option of document.querySelectorAll('input[name="client-mode"]')) option.addEventListener('change', () => {
+    const mode = option.value;
+    if (mode !== 'custom') {
+      get('profile-header').checked = mode === 'openclash';
+      get('profile-query').checked = mode === 'url';
+      get('profile-ua-enabled').checked = mode === 'nikki';
+      get('profile-age-mode').value = mode === 'openclash' ? 'top' : mode === 'nikki' ? 'providers' : 'off';
+      if (mode === 'nikki' && !get('profile-ua-secret').value) get('profile-ua-generate').click();
+    }
+    renderClientMode();
   });
-  get('profile-nikki').addEventListener('click', () => {
-    get('profile-header').checked = false;
-    get('profile-query').checked = false;
-    get('profile-ua-enabled').checked = true;
-    if (!get('profile-ua-secret').value) get('profile-ua-generate').click();
-    get('profile-age-mode').value = 'providers';
-  });
+  for (const id of ['profile-header', 'profile-query', 'profile-ua-enabled', 'profile-header-name', 'profile-ua-secret']) {
+    get(id).addEventListener('input', renderClientMode);
+  }
   get('profile-age-generate').addEventListener('click', () => desk.generateAgeKey('profile-age-key', 'profile-message'));
   get('profile-mixin').addEventListener('click', () => {
     const slots = active?.slots.filter(slot => slot.enabled) ?? [];
     if (!slots.length) { report('profile-message', '请先启用槽位。', 'error'); return; }
-    const code = number => {
-      let result = '';
-      for (; number > 0; number = Math.floor((number - 1) / 26)) result = String.fromCharCode(97 + (number - 1) % 26) + result;
-      return result;
-    };
     const lines = ['# Nikki Mixin：将私钥填入以下占位符。',
       '# 顶层也加密时，在客户端本地设置 CLASH_AGE_SECRET_KEY。', 'proxy-providers:'];
-    slots.forEach((_, index) => lines.push('  pool-' + code(index + 1) + ':', '    age-secret-key: "<填入本地私钥>"'));
+    slots.forEach((_, index) => lines.push('  pool-' + letters(index + 1) + ':', '    age-secret-key: "<填入本地私钥>"'));
     return copy(lines.join('\n') + '\n', 'Nikki Mixin');
   });
   get('profile-reset').addEventListener('click', async () => {
@@ -551,15 +629,42 @@ export const deskProfileScript = String.raw`
     } catch (error) { report('profile-message', error.message, 'error'); }
     finally { control.disabled = !active?.saved; }
   });
-  get('status-refresh').addEventListener('click', async () => {
-    const control = get('status-refresh'); control.disabled = true; control.textContent = '正在检测…';
-    report('desk-status', '正在检测已启用的订阅槽位…');
+  async function scan(trigger, profileId, slotId) {
+    if (scanInProgress) return;
+    const controls = [...new Set([get('status-refresh'), get('monitor-refresh'), trigger])];
+    for (const control of controls) {
+      control.disabled = true;
+      if (control === trigger || !slotId) control.setAttribute('aria-busy', 'true');
+    }
+    report('monitor-status', slotId ? '正在重测槽位…' : '正在检测已启用的订阅槽位…');
     try {
-      await loadDashboard(true);
-      report('desk-status', '订阅检测完成。', 'success');
-    } catch (error) { report('desk-status', error.message, 'error'); }
-    finally { control.disabled = false; control.textContent = '立即检测'; }
-  });
+      await loadDashboard(true, profileId, slotId);
+      report('monitor-status', '订阅检测完成。', 'success');
+      await desk.refreshSnapshots();
+    } catch (error) { report('monitor-status', error.message, 'error'); }
+    finally {
+      for (const control of controls) {
+        control.disabled = false;
+        control.removeAttribute('aria-busy');
+      }
+    }
+  }
+  for (const id of ['status-refresh', 'monitor-refresh']) {
+    get(id).addEventListener('click', event => scan(event.currentTarget));
+  }
+  async function updateInspection() {
+    const control = get('inspection-enabled'), cycle = get('inspection-cycle');
+    control.disabled = cycle.disabled = true;
+    try {
+      const result = await api('/desk/sub-status/schedule', 'PUT', { enabled: control.checked, intervalHours: Number(cycle.value) });
+      dashboard.inspection = { ...dashboard.inspection, ...result };
+      await loadDashboard();
+      report('monitor-status', '自动巡检设置已保存。', 'success');
+    } catch (error) { report('monitor-status', error.message, 'error'); }
+    finally { control.disabled = false; fillInspection(dashboard.inspection); }
+  }
+  get('inspection-enabled').addEventListener('change', updateInspection);
+  get('inspection-cycle').addEventListener('change', updateInspection);
 
   function fillAlerts(config) {
     get('alert-enabled').checked = config.enabled;
@@ -635,7 +740,7 @@ export const deskProfileScript = String.raw`
     ruleInput.value = ''; scheduleRules(); ruleInput.focus();
   });
 
-  globalThis.addEventListener('desk-snapshots-loaded', syncSnapshotStatuses);
+  globalThis.addEventListener('desk-snapshots-loaded', renderSlots);
   globalThis.addEventListener('desk-restore-complete', () => {
     loadProfiles().catch(error => report('profile-message', error.message, 'error'));
     loadDashboard().catch(error => report('monitor-status', error.message, 'error'));

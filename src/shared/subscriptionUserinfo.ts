@@ -24,18 +24,29 @@ export function userinfoFromNodeNames(names: string[]): string | undefined {
 
 export function parseUserinfo(userinfo?: string) {
     const values: Record<string, number> = {};
-    for (const match of (userinfo ?? '').matchAll(/(?:^|;)\s*(upload|download|total|expire)\s*=\s*(\d+)\s*(?=;|$)/g)) {
+    for (const match of (userinfo ?? '').matchAll(/(?:^|[;,])\s*(upload|download|total|expire)\s*=\s*(\d+)\s*(?=[;,]|$)/gi)) {
         const value = Number(match[2]);
-        if (Number.isSafeInteger(value) && value >= 0) values[match[1]] = value;
+        if (Number.isSafeInteger(value) && value >= 0) values[match[1].toLowerCase()] = value;
     }
     return values;
 }
 
-export function summarizeUserinfo(userinfo?: string) {
+export function remainingFromNodeNames(names: string[]) {
+    for (const name of names) {
+        const match = /(?:剩余(?:流量)?|剩餘(?:流量)?|流量剩余)\s*[:：]?\s*(\d+(?:\.\d+)?)\s*([KMGTPE]?i?B\b|字节|字節)/i.exec(name);
+        if (match) return byteSize(match[1], match[2]);
+    }
+    return undefined;
+}
+
+export function summarizeUserinfo(userinfo?: string, fallbackRemaining?: number, now = Date.now()) {
     const values = parseUserinfo(userinfo);
-    const remainingBytes = values.total === undefined ? null : Math.max(0, values.total - (values.upload ?? 0) - (values.download ?? 0));
+    const usedBytes = values.upload === undefined && values.download === undefined ? null : (values.upload ?? 0) + (values.download ?? 0);
+    const remainingBytes = values.total === undefined || usedBytes === null ? fallbackRemaining ?? null : Math.max(0, values.total - usedBytes);
+    const remainingPercent = values.total > 0 && remainingBytes !== null ? Math.min(100, remainingBytes / values.total * 100) : null;
     const expire = values.expire && values.expire <= 8_640_000_000_000 ? values.expire : null;
-    return { remainingBytes, totalBytes: values.total ?? null, expire,
+    const remainingDays = expire === null ? null : Math.ceil((expire * 1000 - now) / 86_400_000);
+    return { usedBytes, remainingBytes, remainingPercent, totalBytes: values.total ?? null, expire, remainingDays,
         expiresAt: expire === null ? null : new Date(expire * 1000).toISOString() };
 }
 

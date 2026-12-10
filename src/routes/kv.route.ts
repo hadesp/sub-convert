@@ -5,9 +5,11 @@ import { HTTPException } from 'hono/http-exception';
 import { emptySite404 } from '../shared/notFound';
 import { authorizeAdmin, clearAdminSession, getMasterKey, matchesKey, privateKvHeaders, providedKey,
     sameOrigin, setAdminSession, validatePassword } from '../shared/kvAuth';
-import { summarizeUserinfo } from '../shared/subscriptionUserinfo';
 import { fetchSubscription, readStoredSubscription, readSubscriptionBody, saveHostedSubscription, subscriptionDetails, subscriptionName, type SubscriptionMetadata } from '../services/hosted-subscriptions';
-import { libraryPrefix, librarySource, readStatusMap, refreshLibraryItem, saveLibraryItem } from '../services/subscription-library';
+import { createSyncKey, deleteLibrarySettings, libraryMetrics, libraryPrefix, librarySource, readFetchAttempt, refreshLibraryItem, saveLibraryItem, verifySyncKey } from '../services/subscription-library';
+import { readAlertConfig } from '../services/subscription-alerts';
+import { healthForPool } from '../services/subscription-status';
+import { listProfiles } from '../services/subscription-profiles';
 import { deskApiRoute } from './desk-api.route';
 import { deskConfigRoute } from './desk-config.route';
 
@@ -54,7 +56,7 @@ kvRoute.post('/desk/password', async c => {
 });
 
 async function saveSubscription(c: Context<AppBindings>, kv: KVNamespace, name: string, body: string, userinfo?: string, requestedSubKey?: unknown) {
-    const { nodes, bytes, updatedAt, subKey } = await saveHostedSubscription(kv, name, body, userinfo, requestedSubKey);
+    const { nodes, bytes, updatedAt, subKey } = await saveHostedSubscription(kv, name, body, userinfo, requestedSubKey, 'worker');
     return c.json({ name, nodes, bytes, updatedAt, subKey: subKey ?? null,
         accessKey: subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 }
@@ -79,13 +81,16 @@ kvRoute.post('/desk/fetch', async c => {
         return saveSubscription(c, kv, name, body, userinfo, data.subKey);
     }
     const name = subscriptionName(c.req.query('name'));
-    return saveSubscription(c, kv, name, await readSubscriptionBody(c.req.raw.body), undefined, c.req.query('subKey'));
+    const metadata = await saveHostedSubscription(kv, name, await readSubscriptionBody(c.req.raw.body),
+        c.req.header('Subscription-Userinfo'), c.req.query('subKey'), 'local');
+    return c.json({ name, ...libraryMetrics(metadata), updatedAt: metadata.updatedAt, subKey: metadata.subKey ?? null,
+        accessKey: metadata.subKey ?? c.env.ADMIN_KEY ?? await getMasterKey(c.env) });
 });
 
 kvRoute.get('/desk/list', async c => {
     const { kv, masterKey } = await authorizeAdmin(c);
-    const status = await readStatusMap(kv);
-    const subscriptions = new Map<string, Record<string, unknown>>();
+    const thresholds = await readAlertConfig(kv);
+    const subscriptions = new Map<string, SubscriptionMetadata | null>();
     // Existing deployed snapshots used subscription:. New writes use sub:.
     for (const prefix of ['sub:', 'subscription:']) {
         let cursor: string | undefined;
@@ -107,19 +112,31 @@ kvRoute.get('/desk/list', async c => {
                         try { userinfo = subscriptionDetails(stored.value).userinfo; } catch { /* Legacy content may have no quota. */ }
                     }
                 }
-                subscriptions.set(name, { name, bytes, nodes: metadata?.nodes ?? null, updatedAt: metadata?.updatedAt ?? null,
-                    subKey: metadata?.subKey ?? null, accessKey: metadata?.subKey ?? c.env.ADMIN_KEY ?? masterKey,
-                    userinfo: userinfo ?? null, ...summarizeUserinfo(userinfo) });
+                subscriptions.set(name, metadata ? { ...metadata, bytes: bytes ?? metadata.bytes, userinfo } : null);
             }
             cursor = page.list_complete ? undefined : page.cursor;
         } while (cursor);
     }
-    const items = await Promise.all([...subscriptions].sort(([a], [b]) => a.localeCompare(b)).map(async ([name, item]) => {
+    let cursor: string | undefined;
+    do {
+        const page = await kv.list({ prefix: libraryPrefix, ...(cursor ? { cursor } : {}) });
+        for (const entry of page.keys) {
+            const name = entry.name.slice(libraryPrefix.length);
+            if (!subscriptions.has(name)) subscriptions.set(name, null);
+        }
+        cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    const items = await Promise.all([...subscriptions].sort(([a], [b]) => a.localeCompare(b)).map(async ([name, metadata]) => {
         const source = await librarySource(kv, name);
+        const attempt = await readFetchAttempt(kv, name, source);
+        const health = healthForPool(metadata, attempt, thresholds, Date.now(), source.mode === 'remote' && source.localOnly === true,
+            source.mode === 'remote');
         const settings = source.mode === 'remote'
             ? { mode: source.mode, autoRefresh: source.autoRefresh, intervalSeconds: source.intervalSeconds, sourceLabel: new URL(source.url).origin + '/…' }
             : source;
-        return { ...item, ...settings, health: status.library?.[name] ?? null };
+        return { name, ...settings, ...libraryMetrics(metadata, attempt), localOnly: health.localOnly, health,
+            bytes: metadata?.bytes ?? null, updatedAt: metadata?.updatedAt ?? null, subKey: metadata?.subKey ?? null,
+            userinfo: metadata?.userinfo ?? null, accessKey: metadata ? metadata.subKey ?? c.env.ADMIN_KEY ?? masterKey : null };
     }));
     return c.json({ subscriptions: items, count: items.length });
 });
@@ -128,8 +145,11 @@ kvRoute.get('/desk/sub/:name', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
     const [snapshot, source] = await Promise.all([readStoredSubscription(kv, name), librarySource(kv, name)]);
-    if (snapshot.value === null) throw new HTTPException(404, { message: '该条目不存在。' });
-    return c.json({ name, ...source, ...(source.mode === 'manual' ? { content: snapshot.value } : {}), nodes: snapshot.metadata?.nodes ?? null });
+    if (snapshot.value === null && source.mode === 'manual') throw new HTTPException(404, { message: '该条目不存在。' });
+    const attempt = await readFetchAttempt(kv, name, source);
+    return c.json({ name, ...source, localOnly: source.mode === 'remote' && (source.localOnly || attempt?.state === 'LOCAL_REQUIRED'),
+        ...(source.mode === 'manual' ? { content: snapshot.value, userinfo: snapshot.metadata?.userinfo } : {}),
+        nodes: snapshot.metadata?.nodes ?? null });
 });
 
 kvRoute.put('/desk/sub/:name', async c => {
@@ -144,14 +164,39 @@ kvRoute.post('/desk/sub/:name/refresh', async c => {
     return c.json(await refreshLibraryItem(kv, name, await librarySource(kv, name)));
 });
 
+kvRoute.post('/desk/sub/:name/sync-key', async c => {
+    const { kv } = await authorizeAdmin(c);
+    const name = subscriptionName(c.req.param('name'));
+    const [source, snapshot] = await Promise.all([librarySource(kv, name), readStoredSubscription(kv, name)]);
+    if (source.mode === 'manual' && snapshot.value === null) throw new HTTPException(404, { message: '该节点池不存在。' });
+    return c.json({ token: await createSyncKey(kv, name) });
+});
+
+kvRoute.post('/desk/sub/:name/sync', async c => {
+    privateKvHeaders(c);
+    const name = subscriptionName(c.req.param('name'));
+    const token = c.req.header('X-Pool-Sync-Key');
+    const kv = c.env.SUB_KV;
+    if (!kv) throw new HTTPException(503, { message: '订阅库尚未配置。' });
+    if (token === undefined) await authorizeAdmin(c);
+    else if (!await verifySyncKey(kv, name, token)) throw new HTTPException(401, { message: '节点池同步密钥无效。' });
+    const [source, previous] = await Promise.all([librarySource(kv, name), readStoredSubscription(kv, name)]);
+    if (source.mode === 'manual' && previous.value === null) throw new HTTPException(404, { message: '该节点池不存在。' });
+    const body = await readSubscriptionBody(c.req.raw.body);
+    const metadata = await saveHostedSubscription(kv, name, body, c.req.header('Subscription-Userinfo'), undefined, 'local');
+    return c.json({ name, ...libraryMetrics(metadata) });
+});
+
 kvRoute.delete('/desk/sub/:name', async c => {
     const { kv } = await authorizeAdmin(c);
     const name = subscriptionName(c.req.param('name'));
+    if ((await listProfiles(kv)).some(profile => profile.slots.some(slot => slot.mode === 'once' && slot.storedName === name))) {
+        throw new HTTPException(409, { message: '该节点池仍被档案引用。请先解除关联。' });
+    }
     // Deleting both prefixes also prevents an older snapshot reappearing.
     await kv.delete('sub:' + name);
     await kv.delete('subscription:' + name);
-    const source = await librarySource(kv, name);
-    if (source.mode === 'remote') await kv.delete(libraryPrefix + name);
+    await deleteLibrarySettings(kv, name);
     return c.json({ name, deleted: true });
 });
 

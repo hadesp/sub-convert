@@ -7,10 +7,12 @@ import { DEFAULT_CONFIG } from '../config';
 import { readGroupFilters } from '../core/confuse';
 import { publicCacheKey, readPublicCache } from '../core/confuse/public-cache';
 import { diagnoseNode } from '../core/restore/client/clash';
-import { fetchSubscription, readStoredSubscription, saveHostedSubscription, subscriptionName } from '../services/hosted-subscriptions';
+import { readStoredSubscription, saveHostedSubscription, subscriptionName } from '../services/hosted-subscriptions';
 import { readAlertConfig, saveAlertConfig, sendAlertEmail } from '../services/subscription-alerts';
+import { migrateProfileSlots } from '../services/profile-providers';
+import { saveLibraryItem } from '../services/subscription-library';
 import { deleteProfile, independentKey, listProfiles, readProfile, readProfileKey, resetProfileKey, saveProfile } from '../services/subscription-profiles';
-import { readStatusDashboard, runSubscriptionChecks } from '../services/subscription-status';
+import { readStatusDashboard, runSubscriptionChecks, saveInspection } from '../services/subscription-status';
 import { authorizeAdmin, getMasterKey, randomSubscriptionKey } from '../shared/kvAuth';
 
 export const deskApiRoute = new Hono<AppBindings>();
@@ -62,6 +64,9 @@ deskApiRoute.delete('/profiles/:id', async c => {
 deskApiRoute.post('/profiles/:id/reset-key', async c =>
     c.json({ profileKey: await resetProfileKey(c.env.SUB_KV!, c.req.param('id')) }));
 
+deskApiRoute.post('/profiles/:id/migrate', limitedBody, async c =>
+    c.json(await migrateProfileSlots(c.env.SUB_KV!, c.req.param('id'), (await readBody(c)).slots)));
+
 deskApiRoute.post('/profiles/capture', limitedBody, async c => {
     const { storedName, url } = await readBody(c);
     const name = subscriptionName(typeof storedName === 'string' ? storedName.trim() : undefined);
@@ -74,8 +79,7 @@ deskApiRoute.post('/profiles/capture', limitedBody, async c => {
     const oldKey = previous.metadata?.subKey;
     const key = independentKey(oldKey, masterKey, c.env.ADMIN_KEY) ? oldKey : randomSubscriptionKey();
     if (typeof url === 'string') {
-        const { body, userinfo } = await fetchSubscription(url.trim());
-        const saved = await saveHostedSubscription(kv, name, body, userinfo, key);
+        const saved = await saveLibraryItem(kv, name, { mode: 'remote', url, subKey: key, fetchNow: true });
         return c.json({ storedName: name, nodes: saved.nodes, updatedAt: saved.updatedAt });
     }
     if (previous.value === null) throw new HTTPException(404, { message: '请先抓取或上传此固化订阅。' });
@@ -87,11 +91,17 @@ deskApiRoute.post('/profiles/capture', limitedBody, async c => {
 deskApiRoute.get('/sub-status', async c => c.json(await readStatusDashboard(c.env.SUB_KV!)));
 
 deskApiRoute.post('/sub-status/refresh', async c => {
-    const id = c.req.query('profileId');
-    if (id && !await readProfile(c.env.SUB_KV!, id)) throw new HTTPException(404, { message: '订阅档案不存在。' });
-    const live = await runSubscriptionChecks(c.env, false, Date.now(), id);
-    return c.json(await readStatusDashboard(c.env.SUB_KV!, live));
+    const profileId = c.req.query('profileId');
+    const slotId = c.req.query('slotId');
+    if ((slotId && !profileId) || (profileId && !await readProfile(c.env.SUB_KV!, profileId))) {
+        throw new HTTPException(404, { message: '订阅档案不存在。' });
+    }
+    const { live, run } = await runSubscriptionChecks(c.env, { profileId, slotId });
+    return c.json(await readStatusDashboard(c.env.SUB_KV!, live, { manual: run }));
 });
+
+deskApiRoute.put('/sub-status/schedule', limitedBody, async c =>
+    c.json(await saveInspection(c.env.SUB_KV!, await readBody(c))));
 
 deskApiRoute.get('/alerts', async c => c.json(await readAlertConfig(c.env.SUB_KV!)));
 

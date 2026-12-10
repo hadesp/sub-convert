@@ -21,9 +21,9 @@ export const deskTemplatesPanel = String.raw`
 
 export const deskSecurityPanel = String.raw`
 <section class="card stack" aria-labelledby="convert-auth-title">
-  <div><h2 id="convert-auth-title">在线订阅转换（/sub）安全与加密</h2><p class="hint">关闭时继续使用原有在线转换和版本地址。</p></div>
+  <div><h2 id="convert-auth-title">在线订阅转换（/sub）安全与加密</h2><p class="hint">在线转换始终需要请求头鉴权。可为转换客户端配置独立密钥和 Age 加密。</p></div>
   <form id="convert-auth-form" class="stack">
-    <label class="switch"><input id="convert-enabled" type="checkbox" role="switch">启用安全与加密设置</label>
+    <label class="switch"><input id="convert-enabled" type="checkbox" role="switch">启用专用转换设置</label>
     <div class="desk-fields">
       <label class="switch"><input id="convert-header-enabled" type="checkbox" role="switch">请求头门禁</label>
       <label class="switch"><input id="convert-age-enabled" type="checkbox" role="switch">Age 顶层加密</label>

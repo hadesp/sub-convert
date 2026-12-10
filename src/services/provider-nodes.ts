@@ -101,6 +101,14 @@ function validNode(value: unknown): value is NodeConfig {
     return typeof node.name === 'string' && !!node.name.trim() && typeof node.server === 'string' && !!node.server.trim()
         && typeof node.type === 'string' && !!node.type && Number.isInteger(Number(node.port)) && Number(node.port) > 0 && Number(node.port) <= 65535;
 }
+
+const usableNode = (node: NodeConfig) => !notice.test(node.name as string)
+    && !/^(?:127\.0\.0\.1|0\.0\.0\.0|localhost\.?|example\.[^\s]+)$/i.test(node.server as string);
+
+export function usableProviderNodeCount(nodes: NodeConfig[]) {
+    return nodes.filter(usableNode).length;
+}
+
 export function providerNodes(raw: string): NodeConfig[] {
     let text = raw.trim().replace(/^\ufeff/, '');
     let parsed: unknown;
@@ -120,7 +128,7 @@ export function sanitizeProviderNodes(raw: string, slotCode: string, sanitize = 
     const names = new Set<string>();
     for (const node of providerNodes(raw)) {
         const sourceName = node.name as string;
-        if (sanitize && (notice.test(sourceName) || /^(?:127\.0\.0\.1|0\.0\.0\.0|localhost\.?|example\.[^\s]+)$/i.test(node.server as string))) continue;
+        if (sanitize && !usableNode(node)) continue;
         let name = sourceName.replace(/\[\s*订阅\s*\d+[^\]]*\]|订阅\s*\d+/gi, '').trim();
         if (sanitize) {
             const region = regions.find(([, , pattern]) => pattern.test(sourceName));

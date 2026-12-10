@@ -5,8 +5,11 @@ import { profilePrefix, keyPrefix, parseProfile, isProfileId } from './subscript
 import { subscriptionDetails, subscriptionName, type SubscriptionMetadata } from './hosted-subscriptions';
 import { validateAlertConfig } from './subscription-alerts';
 import { libraryPrefix, parseLibrarySource } from './subscription-library';
+import { inspectionConfigKey, parseInspection } from './subscription-status';
+import { providerNodes, usableProviderNodeCount } from './provider-nodes';
+import { parseUserinfo, remainingFromNodeNames, summarizeUserinfo } from '../shared/subscriptionUserinfo';
 
-const systemKeys = new Set([convertAuthKey, customIniKey, customRulesKey, 'sys:alert_config']);
+const systemKeys = new Set([convertAuthKey, customIniKey, customRulesKey, 'sys:alert_config', inspectionConfigKey]);
 const prefixes = ['sub:', 'subscription:', profilePrefix, keyPrefix, libraryPrefix];
 const utf8 = new TextEncoder();
 const limit = 8 * 1024 * 1024;
@@ -56,9 +59,15 @@ function parseEntry(raw: unknown, master?: string, fallback?: string): RecordEnt
         const details = subscriptionDetails(value);
         if (metadata && typeof metadata === 'object') {
             const old = metadata as Partial<SubscriptionMetadata>;
-            const safe = { ...details, bytes: utf8.encode(value).length,
-                updatedAt: typeof old.updatedAt === 'string' && Number.isFinite(Date.parse(old.updatedAt)) ? old.updatedAt : new Date().toISOString(),
-                userinfo: typeof old.userinfo === 'string' && utf8.encode(old.userinfo).length <= 500 && !/AGE-SECRET-KEY-1/i.test(old.userinfo) ? old.userinfo : details.userinfo,
+            const nodes = providerNodes(value);
+            const fields = { ...parseUserinfo(details.userinfo), ...parseUserinfo(typeof old.userinfo === 'string' ? old.userinfo : undefined) };
+            const userinfo = Object.entries(fields).map(([name, amount]) => name + '=' + amount).join('; ') || undefined;
+            const remaining = remainingFromNodeNames(nodes.map(node => String(node.name)));
+            const date = (time?: string) => typeof time === 'string' && Number.isFinite(Date.parse(time)) ? new Date(time).toISOString() : undefined;
+            const updatedAt = date(old.updatedAt) ?? new Date().toISOString();
+            const safe = { contentType: details.contentType, bytes: utf8.encode(value).length, nodes: usableProviderNodeCount(nodes),
+                updatedAt, fetchedAt: date(old.fetchedAt) ?? updatedAt, userinfo, remaining, metrics: summarizeUserinfo(userinfo, remaining),
+                fetchedBy: old.fetchedBy === 'local' || old.fetchedBy === 'worker' ? old.fetchedBy : 'manual' as const,
                 ...(typeof old.subKey === 'string' && isIndependentKey(old.subKey, master, fallback) ? { subKey: old.subKey } : {}) };
             if (utf8.encode(JSON.stringify(safe)).length >= 1024) throw invalid();
             return { key, value, metadata: safe };
@@ -73,7 +82,7 @@ function parseEntry(raw: unknown, master?: string, fallback?: string): RecordEnt
         const json = JSON.parse(value);
         if (prefix === profilePrefix) {
             if (!isProfileId(id)) throw invalid();
-            const profile = parseProfile(id, json);
+            const profile = parseProfile(id, json, true);
             if (profile.uaSecret && !isIndependentKey(profile.uaSecret, master, fallback)) throw invalid();
             return { key, value: JSON.stringify(profile) };
         }
@@ -88,6 +97,7 @@ function parseEntry(raw: unknown, master?: string, fallback?: string): RecordEnt
         }
         if (key === convertAuthKey) return { key, value: JSON.stringify(parseConvertAuth(json, undefined, master, fallback)) };
         if (key === 'sys:alert_config') return { key, value: JSON.stringify(validateAlertConfig(json)) };
+        if (key === inspectionConfigKey) return { key, value: JSON.stringify(parseInspection(json)) };
     } catch (error) {
         if (error instanceof HTTPException) throw error;
         throw invalid();

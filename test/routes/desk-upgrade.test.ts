@@ -6,7 +6,6 @@ import worker from '../../src/adapters/cloudflare';
 import { DEFAULT_CONFIG } from '../../src/config';
 import { appendAudit, auditKey, readAudit } from '../../src/services/desk-audit';
 import { compileLocalIni, customIniKey, customRulesKey } from '../../src/services/desk-templates';
-import { statusMapKey } from '../../src/services/subscription-library';
 import { sanitizeProviderNodes } from '../../src/services/provider-nodes';
 import { kvPage } from '../../src/page/kv';
 
@@ -63,7 +62,7 @@ function fixture() {
             'proxy-groups': groupNames.map((name, i) => ({ name, type: i === 0 ? 'select' : 'url-test', proxies: ['fake-seed'] })),
             rules: ['MATCH,🚀 手动选择']
         });
-        return new Response(raw, { headers: { 'Subscription-Userinfo': 'download=1; total=100' } });
+        return new Response(raw, { headers: { 'Subscription-Userinfo': 'download=1; total=100; expire=0' } });
     });
     vi.stubGlobal('fetch', fetch);
     const env = { ADMIN_KEY: master, SUB_KV: kv as unknown as KVNamespace };
@@ -78,7 +77,7 @@ function fixture() {
 }
 
 const storedSlot = { id: 'stored', name: 'Stored', mode: 'once', storedName: 'disk', enabled: true };
-const slot = (index: number) => ({ id: 'slot' + index, name: 'Source ' + index, enabled: true, mode: 'auto', url: upstream, interval: 120 });
+const slot = (index: number) => ({ id: 'slot' + index, name: 'Source ' + index, enabled: true, mode: 'once', storedName: 'disk' });
 const parseYaml = async (response: Response) => load(await response.text()) as Record<string, any>;
 async function decrypt(response: Response, identity: string) {
     const content = await response.text();
@@ -90,9 +89,89 @@ async function decrypt(response: Response, identity: string) {
 }
 
 describe('profile sanitation and independent client gates', () => {
+    it('migrates all ten pools atomically and keeps the existing OpenClash and provider credentials usable', async () => {
+        const { records, call, admin, fetch } = fixture();
+        const poolNames = ['多宝', '吹雪云', '三毛', '闪电猫', '良心云', '赔钱', '亏本', '北美', '小黑子', '白嫖'];
+        const localOnly = [1, 4, 5, 6];
+        const identity = await generateIdentity();
+        const agePublicKey = await identityToRecipient(identity);
+        const slots = poolNames.map((name, index) => ({ ...slot(index + 1), name, mode: 'auto',
+            url: 'https://source-' + index + '.example/sub', interval: 14400 }));
+        const bindings = slots.map(({ id, name }) => ({ id, storedName: name }));
+        records.set('profile:001', { value: JSON.stringify({ id: '001', name: '自用', enabled: true, slots,
+            authHeaderName: 'X-Wlab', headerAuthOnly: true, ageMode: 'top', agePublicKey, options: { target: 'clash' } }) });
+        records.set('sys:profile-key:001', { value: profileKey });
+        records.set(customIniKey, { value: JSON.stringify({ enabled: true, ini }) });
+        const headers = { 'X-Wlab': profileKey };
+        const previous = load(await decrypt(await call('/sub/profile/001', 'GET', undefined, headers), identity)) as any;
+        expect((await admin('/profiles/001/migrate', 'POST', { slots: bindings })).status).toBe(409);
+        expect(JSON.parse(records.get('profile:001')!.value).slots).toEqual(slots);
+        for (const [index, slot] of slots.entries()) {
+            const path = '/sub/' + encodeURIComponent(slot.name);
+            expect((await admin(path, 'PUT', { mode: 'remote', url: slot.url, localOnly: localOnly.includes(index),
+                content: raw, userinfo: 'upload=2; download=18; total=100; expire=0' })).status).toBe(200);
+        }
+        expect((await admin('/profiles/001/migrate', 'POST', { slots: bindings })).status).toBe(200);
+        const saved = await (await admin('/profiles/001')).json() as any;
+        expect(saved).toMatchObject({ profileKey, agePublicKey, ageMode: 'top', authHeaderName: 'X-Wlab' });
+        expect(saved.slots.map(({ storedName }: { storedName: string }) => storedName)).toEqual(poolNames);
+        expect(saved.slots.every(({ mode, interval }: { mode: string; interval: number }) => mode === 'once' && interval === 14400)).toBe(true);
+        const after = load(await decrypt(await call('/sub/profile/001', 'GET', undefined, headers), identity)) as any;
+        expect(Object.keys(after['proxy-providers'])).toHaveLength(10);
+        for (const [alias, old] of Object.entries(previous['proxy-providers']) as [string, any][]) {
+            const oldHeaders = { 'X-Key': old.header['X-Key'][0] };
+            expect((await call(new URL(old.url).pathname, 'GET', undefined, oldHeaders)).status).toBe(200);
+            expect((await call('/sub/provider/001/' + alias, 'GET', undefined, headers)).status).toBe(200);
+            expect((await call('/sub/provider/001/' + alias)).status).toBe(404);
+        }
+        expect(fetch).not.toHaveBeenCalled();
+        const scan = await (await admin('/sub-status/refresh', 'POST')).json() as any;
+        expect(scan.profiles[0].slots.every(({ status }: any) => status?.state === 'HEALTHY' && status.nodes === 2)).toBe(true);
+        expect(scan.inspection).toMatchObject({ intervalHours: 6, enabled: true, lastCheckAt: expect.any(String), nextAutoAt: expect.any(String) });
+        expect(fetch).toHaveBeenCalledTimes(6);
+        const child = previous['proxy-providers']['pool-a'];
+        await admin('/profiles/001/reset-key', 'POST');
+        expect((await call(new URL(child.url).pathname, 'GET', undefined, { 'X-Key': child.header['X-Key'][0] })).status).toBe(404);
+    });
+
+    it('authenticates per-pool local uploads and never schedules a pinned 403 source again', async () => {
+        const { admin, call, env, fetch, records } = fixture();
+        const url = 'https://blocked.example/sub';
+        fetch.mockImplementation(async () => new Response(null, { status: 403 }));
+        expect((await admin('/sub/blocked', 'PUT', { mode: 'remote', url })).status).toBe(200);
+        expect(fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('User-Agent'))).toEqual(['clash-verge/v2.4.5', 'Clash.Meta']);
+        const { token } = await (await admin('/sub/blocked/sync-key', 'POST')).json() as { token: string };
+        const sync = (path: string, key?: string) => instance.request(root + '/desk/sub/' + path + '/sync', {
+            method: 'POST', body: raw, headers: { ...(key && { 'X-Pool-Sync-Key': key }),
+                'Subscription-Userinfo': 'upload=2; download=18; total=100; expire=1900000000' }
+        }, env);
+        expect((await sync('blocked')).status).toBe(401);
+        expect((await sync('other', token)).status).toBe(401);
+        expect((await sync('blocked', token)).status).toBe(200);
+        expect(records.get('sub:blocked')?.metadata).toMatchObject({ nodes: 2, fetchedBy: 'local',
+            metrics: { totalBytes: 100, usedBytes: 20, remainingBytes: 80, remainingPercent: 80, expire: 1900000000 } });
+        expect((await admin('/profiles', 'POST', { id: 'blocked', name: 'Blocked', slots: [{ ...storedSlot, storedName: 'blocked' }] })).status).toBe(201);
+        const now = Date.now();
+        fetch.mockClear();
+        await worker.scheduled({ scheduledTime: now } as ScheduledController, env);
+        const healthy = await (await admin('/sub-status')).json() as any;
+        expect(healthy.profiles[0].slots[0].status).toMatchObject({ state: 'HEALTHY', localOnly: true });
+        const threeDaysLater = now + 3 * 86400_000 + 1000;
+        await worker.scheduled({ scheduledTime: threeDaysLater } as ScheduledController, env);
+        const stale = await (await admin('/sub-status')).json() as any;
+        expect(stale.profiles[0].slots[0].status).toMatchObject({ state: 'WARNING', reasons: ['超过 3 天未本地同步'] });
+        expect(fetch).not.toHaveBeenCalled();
+        expect((await call('/desk/sub/blocked/refresh', 'POST')).status).toBe(401);
+        expect((await admin('/sub-status/schedule', 'PUT', { enabled: false, intervalHours: 6 })).status).toBe(200);
+        const last = records.get('sys:sub-inspection-run:auto')!.value;
+        await worker.scheduled({ scheduledTime: threeDaysLater + 86400_000 } as ScheduledController, env);
+        expect(records.get('sys:sub-inspection-run:auto')!.value).toEqual(last);
+    });
+
     it('preserves handshake data, assigns exact AI boundaries, and revokes derived tokens on key reset', async () => {
         const { admin, call, records, fetch, kv } = fixture();
         records.set(customIniKey, { value: JSON.stringify({ enabled: true, ini }) });
+        records.set('sub:disk', { value: raw });
         expect((await admin('/profiles', 'POST', { id: 'test', name: 'Demo', profileKey, slots: Array.from({ length: 27 }, (_, i) => slot(i + 1)) })).status).toBe(201);
         const config = await parseYaml(await call('/sub/profile/test', 'GET', undefined, { 'X-Key': profileKey, 'User-Agent': 'private-user-agent' }));
         const providers = config['proxy-providers'];
@@ -120,8 +199,7 @@ describe('profile sanitation and independent client gates', () => {
         expect(excludes.test(a.proxies[1].name)).toBe(true);
         expect(excludes.test('🇭🇰 香港 · AA01 | x0.8')).toBe(false);
         await output('pool-a');
-        expect(fetch.mock.calls.filter(([url]) => String(url).includes('first.example'))).toHaveLength(2);
-        expect(new Headers(fetch.mock.calls.at(-1)![1]?.headers).get('User-Agent')).toBe('clash.meta');
+        expect(fetch).not.toHaveBeenCalled();
         expect(kv.list).not.toHaveBeenCalled();
         await admin('/profiles/test/reset-key', 'POST');
         const p = providers['pool-a'];
@@ -151,7 +229,7 @@ describe('profile sanitation and independent client gates', () => {
 });
 
 describe('public settings, audit and quota protections', () => {
-    it('leaves online conversion unchanged while disabled; when enabled gates both routes and encrypts YAML', async () => {
+    it('requires a configured credential for conversion and supports the dedicated key and Age settings', async () => {
         const { call, admin, kv, pending } = fixture();
         const path = '/sub?' + new URLSearchParams({ target: 'clash', url: upstream });
         const identity = await generateIdentity();
@@ -160,12 +238,13 @@ describe('public settings, audit and quota protections', () => {
         expect((await admin('/convert-auth', 'PUT', update)).status).toBe(200);
         await admin('/custom-rules', 'PUT', { rules: ['DOMAIN,override.example,DIRECT'] });
         kv.put.mockClear();
-        const plain = await parseYaml(await call(path));
+        expect((await call(path)).status).toBe(404);
+        const plain = await parseYaml(await call(path, 'GET', undefined, keyHeader));
         expect(Object.keys(plain['proxy-providers'])).toEqual(['订阅 1']);
         expect(plain['proxy-providers']['订阅 1'].url).toBe(upstream);
         expect(JSON.stringify(plain)).not.toContain('override.example');
         expect((await call('/version')).status).toBe(302);
-        expect(kv.put).not.toHaveBeenCalled();
+        expect(kv.put).toHaveBeenCalled();
         await admin('/convert-auth', 'PUT', { ...update, enabled: true });
         expect((await call(path)).status).toBe(404);
         expect((await call('/version')).status).toBe(404);
@@ -223,12 +302,12 @@ describe('local templates, library, backup', () => {
         expect((await (await admin('/sub/disk')).json() as any).content).toBe(big);
         await admin('/sub/remote', 'PUT', { mode: 'remote', url: 'https://due.example/sub', autoRefresh: true, intervalSeconds: 3600 });
         await admin('/sub/once', 'PUT', { mode: 'remote', url: 'https://not-due.example/sub', autoRefresh: false });
-        (records.get('sub:remote')!.metadata as any).updatedAt = new Date(Date.now() - 7200_000).toISOString();
+        (records.get('sub:remote')!.metadata as any).fetchedAt = new Date(Date.now() - 7200_000).toISOString();
         await admin('/profiles', 'POST', { id: 'paired', name: 'Paired', profileKey, slots: [storedSlot] });
         fetch.mockClear();
         await worker.scheduled({} as ScheduledController, env);
         expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(['https://due.example/sub']);
-        expect(records.get(statusMapKey)).toBeDefined();
+        expect(records.get('sys:sub-inspection-run:auto')).toBeDefined();
         expect(new TextEncoder().encode(JSON.stringify(records.get('sub:disk')!.metadata)).length).toBeLessThan(1024);
         const backup = await admin('/backup');
         expect(backup.headers.get('Content-Disposition')).toContain('attachment');

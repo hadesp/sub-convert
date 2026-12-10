@@ -7,11 +7,12 @@ const profile = {
     id: 'primary', name: '主档案', enabled: true, headerAuthOnly: true, profileKey: 'profile-test-key',
     options: { target: 'clash', emoji: 'true' },
     slots: [
-        { id: 'ai', name: '机场 A', enabled: true, mode: 'auto', url: upstream, interval: 3600 },
+        { id: 'ai', name: '机场 A', enabled: true, mode: 'once', storedName: 'fastmao' },
         { id: 'local', name: '机场 B', enabled: true, mode: 'once', storedName: 'fastmao' }
     ]
 };
-const snapshot = { name: 'fastmao', bytes: 123, remainingBytes: 1024 ** 3, totalBytes: 2 * 1024 ** 3, subKey: 'first-key', accessKey: 'first-key' };
+const snapshot = { name: 'fastmao', bytes: 123, remainingBytes: 1024 ** 3, totalBytes: 2 * 1024 ** 3, remainingPercent: 50,
+    fetchState: 'SUCCESS', subKey: 'first-key', accessKey: 'first-key', mode: 'remote' };
 const alerts = { enabled: false, senderEmail: 'alert@52052009.xyz', recipientEmail: 'a12340478@126.com', remainingPercent: 10, expiryDays: 7, webhookUrl: '' };
 const dashboard = {
     profiles: [{ id: profile.id, name: profile.name, slots: [
@@ -19,7 +20,7 @@ const dashboard = {
         { id: 'local', name: '机场 B', enabled: true, slot: 2, storedName: 'fastmao',
             status: { state: 'INVALID', remainingBytes: 0, totalBytes: 2 * 1024 ** 3, reasons: ['流量已耗尽'] } }
     ] }],
-    alerts: [{ profileId: profile.id, profile: profile.name, slot: '机场 B', state: 'INVALID', reasons: ['流量已耗尽'] }]
+    alerts: [{ profileId: profile.id, slotId: 'local', profile: profile.name, slot: '机场 B', state: 'INVALID', reasons: ['流量已耗尽'] }]
 };
 
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -39,13 +40,15 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
         disabled = false;
         checked = false;
         className = '';
+        idValue = '';
         content = '';
         parent?: MockElement;
         handlers: Record<string, (event: any) => any> = {};
         focus = vi.fn();
         scrollIntoView = vi.fn();
         constructor(tag: string) { this.tag = tag; }
-        set id(value: string) { elements.set(value, this); }
+        set id(value: string) { this.idValue = value; elements.set(value, this); }
+        get id() { return this.idValue; }
         set textContent(value: string) { this.content = value; this.replaceChildren(); }
         get textContent() { return this.content + this.children.map(child => child.textContent).join(''); }
         get valueAsNumber() { return Number(this.value); }
@@ -61,6 +64,8 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
             }
         }
         getAttribute(name: string) { return this.attributes.get(name); }
+        removeAttribute(name: string) { this.attributes.delete(name); }
+        get parentElement() { return this.parent; }
         append(...children: MockElement[]) {
             for (const child of children) { child.parent = this; this.children.push(child); }
         }
@@ -76,7 +81,7 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
         querySelectorAll(selector: string) { return this.children.flatMap(child => find(child, selector)); }
         querySelector(selector: string) { return this.querySelectorAll(selector)[0]; }
         trigger(type: string, event = {}) {
-            return this.handlers[type]?.({ preventDefault() {}, target: this, ...event });
+            return this.handlers[type]?.({ preventDefault() {}, target: this, currentTarget: this, ...event });
         }
     }
     function find(node: MockElement, selector: string): MockElement[] {
@@ -87,14 +92,17 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
         const match = (!tag || node.tag === tag)
             && (!selector.startsWith('.') || node.className.split(' ').includes(selector.slice(1)))
             && (!attr || value !== undefined && (attr[2] === undefined || value === attr[2]))
-            && (!selector.endsWith(':not(:disabled)') || !node.disabled);
+            && (!selector.endsWith(':not(:disabled)') || !node.disabled)
+            && (!selector.endsWith(':checked') || node.checked)
+            && (!selector.includes('[value="') || node.value === /\[value="([^"]+)"\]/.exec(selector)?.[1]);
         return [...(match ? [node] : []), ...node.children.flatMap(child => find(child, selector))];
     }
     const roots = new Set<MockElement>();
-    for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b([^<>]*\bid="([^"]+)"[^<>]*)>/g)) {
-        const [, tag, attributes, id] = match;
+    for (const match of html.matchAll(/<([a-z][a-z0-9]*)\b([^<>]*(?:\bid="[^"]+"|name="client-mode")[^<>]*)>/g)) {
+        const [, tag, attributes] = match;
+        const id = /\bid="([^"]+)"/.exec(attributes)?.[1];
         const node = new MockElement(tag);
-        node.id = id;
+        if (id) node.id = id;
         node.hidden = /\bhidden\b/.test(attributes);
         node.type = /\btype="([^"]+)"/.exec(attributes)?.[1] ?? '';
         node.value = /\bvalue="([^"]+)"/.exec(attributes)?.[1] ?? '';
@@ -128,11 +136,12 @@ function runtime(html = kvPage, { hash = '', dark = false, authenticated = true 
         documentElement: root,
         getElementById: (id: string) => elements.get(id) ?? null,
         createElement: (tag: string) => new MockElement(tag),
-        querySelectorAll: (selector: string) => [...roots].flatMap(node => find(node, selector))
+        querySelectorAll: (selector: string) => [...roots].flatMap(node => find(node, selector)),
+        querySelector: (selector: string) => [...roots].flatMap(node => find(node, selector))[0]
     };
     const confirm = vi.fn(() => true);
     runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)![1], {
-        document, fetch, navigator: { clipboard }, location, history, localStorage, confirm, URL, Event, crypto, structuredClone,
+        document, fetch, navigator: { clipboard }, location, history, localStorage, confirm, URL, URLSearchParams, Event, crypto, structuredClone,
         setTimeout(callback: () => unknown, delay: number) { pending.set(++timer, { callback, delay }); return timer; },
         clearTimeout(handle: number) { pending.delete(handle); },
         matchMedia: () => ({ matches: dark, addEventListener() {} }),
@@ -214,11 +223,11 @@ describe('cookie-only Desk pages', () => {
         get('sub-key').value = 'custom-sub-key';
         await get('fetch-form').trigger('submit');
         const options = request('/desk/sub/sanyuan', 'PUT');
-        expect(JSON.parse(options.body)).toEqual({ mode: 'remote', url: upstream, subKey: 'custom-sub-key', autoRefresh: false, intervalSeconds: 21600 });
+        expect(JSON.parse(options.body)).toEqual({ mode: 'remote', url: upstream, subKey: 'custom-sub-key', autoRefresh: false, localOnly: false, intervalSeconds: 21600 });
         expect(options.headers).toEqual({ 'Content-Type': 'application/json' });
         expect(options.credentials).toBe('same-origin');
-        expect(get('result').textContent).toContain('节点数：2');
-        expect((get('permanent-link') as any).href).toBe('https://blog.52052009.xyz/assets/sanyuan.js?v=independent-sub-key');
+        expect(get('result').textContent).toContain('2 个有效节点');
+        expect((get('permanent-link') as any).href).toBe('https://worker.example/assets/sanyuan.js?v=independent-sub-key');
         await get('copy-button').trigger('click');
         expect(clipboard.writeText).toHaveBeenCalledWith((get('permanent-link') as any).href);
     });
@@ -227,16 +236,16 @@ describe('cookie-only Desk pages', () => {
         const { get, request, clipboard } = runtime();
         await settle();
         const card = get('subscription-list').querySelector('[data-stored-subscription="fastmao"]');
-        expect(card.textContent).toContain('1.00 GB');
-        expect(card.querySelector('progress')?.getAttribute('aria-label')).toBe('剩余流量');
+        expect(card.textContent).toContain('1.00 GiB');
+        expect(card.querySelector('progress')?.getAttribute('aria-label')).toBe('已用流量 50%');
         const secret = card.querySelector('[data-field="snapshot-password"]');
         expect(secret.value).toBe('first-key');
         expect(secret.type).toBe('password');
         secret.parent.children[1].trigger('click');
         expect(secret.type).toBe('text');
         const change = card.querySelector('form');
-        const actions = card.querySelector('.actions');
-        const [, , copy, , edit, remove] = actions.children;
+        const actions = card.querySelector('details').querySelector('.actions');
+        const [copy, , edit, remove] = actions.children;
         edit.trigger('click');
         expect(change.hidden).toBe(false);
         change.querySelector('input').value = 'new-key';
@@ -245,7 +254,7 @@ describe('cookie-only Desk pages', () => {
         expect(secret.value).toBe('independent-sub-key');
         expect(secret.type).toBe('password');
         await copy.trigger('click');
-        expect(clipboard.writeText).toHaveBeenCalledWith('https://blog.52052009.xyz/assets/fastmao.js?v=independent-sub-key');
+        expect(clipboard.writeText).toHaveBeenCalledWith('https://worker.example/assets/fastmao.js?v=independent-sub-key');
         await remove.trigger('click');
         expect(request('/desk/sub/fastmao', 'DELETE').credentials).toBe('same-origin');
         expect(card.remove).toHaveBeenCalledOnce();
@@ -281,20 +290,21 @@ describe('cookie-only Desk pages', () => {
         expect(request('/desk/sub-status/refresh', 'POST')).toBeTruthy();
     });
 
-    it('associates once slots without persisting the temporary upstream URL in the profile', async () => {
+    it('starts with all slots collapsed, opens just one, and saves library associations without source URLs', async () => {
         const { get, request } = runtime();
         await settle();
-        const once = get('profile-slots').lastElementChild;
-        const fields = once.querySelector('.slot-fields');
-        const source = fields.querySelector('input[type="url"]');
-        source.value = upstream;
-        source.trigger('input');
-        await once.querySelector('.slot-bottom').querySelector('button').trigger('click');
-        expect(JSON.parse(request('/desk/profiles/capture', 'POST').body)).toEqual({ storedName: 'fastmao', url: upstream });
-        expect(source.value).toBe('');
+        const [first, second] = get('profile-slots').children;
+        expect(first.querySelector('.slot-fields').hidden).toBe(true);
+        expect(second.querySelector('.slot-fields').hidden).toBe(true);
+        first.querySelector('[data-slot-expand]').trigger('click');
+        expect(first.querySelector('.slot-fields').hidden).toBe(false);
+        second.querySelector('[data-slot-expand]').trigger('click');
+        expect(first.querySelector('.slot-fields').hidden).toBe(true);
+        expect(second.querySelector('.slot-fields').hidden).toBe(false);
         await get('profile-editor').trigger('submit');
         const payload = JSON.parse(request('/desk/profiles/primary', 'PUT').body);
         expect(payload.slots[1]).toEqual(profile.slots[1]);
+        expect(JSON.stringify(payload)).not.toContain(upstream);
     });
 
     it('debounces rule requests, renders expandable result groups and clears the preview', async () => {

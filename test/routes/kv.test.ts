@@ -7,7 +7,8 @@ const key = 'synthetic-admin-key';
 const source = 'https://subscription.example/download?token=fake%2Btoken&flag=clash';
 const yaml = readFileSync(new URL('../fixtures/kv-subscription.yaml', import.meta.url), 'utf8');
 const infoYaml = yaml.replace('日本 01', '"📊 剩余流量: 149.85 GB / 150.10 GB"')
-    + yaml.replace('proxies:\n', '').replace('日本 01', '"🕒 到期时间: 2027-01-07 01:49"');
+    + yaml.replace(/^proxies:\r?\n/, '').replace('日本 01', '"🕒 到期时间: 2027-01-07 01:49"')
+    + yaml.replace(/^proxies:\r?\n/, '');
 const inferredUserinfo = 'upload=0; download=268435456; total=161168647782; expire=1799257740';
 
 function environment() {
@@ -146,7 +147,7 @@ describe('KV subscription routes', () => {
             const record = records.get('sub:sanyuan')!;
             expect(record.metadata.userinfo).toBe(inferredUserinfo);
             expect(record.value).toBe(infoYaml);
-            expect(record.metadata.nodes).toBe(2);
+            expect(record.metadata.nodes).toBe(1);
         }
     });
 

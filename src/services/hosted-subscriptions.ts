@@ -4,7 +4,8 @@ import { base64Decode } from 'cloudflare-tools';
 import { Parser } from '../core/parser';
 import { fetchSubscriptionResponse, SubscriptionDownloadError } from '../core/parser/subscription';
 import { randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
-import { parseUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
+import { parseUserinfo, remainingFromNodeNames, summarizeUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
+import { providerNodes, usableProviderNodeCount } from './provider-nodes';
 
 const maximumBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -16,6 +17,10 @@ export interface SubscriptionMetadata {
     contentType: string;
     userinfo?: string;
     subKey?: string;
+    remaining?: number;
+    metrics?: ReturnType<typeof summarizeUserinfo>;
+    fetchedBy?: 'worker' | 'local' | 'manual';
+    fetchedAt?: string;
 }
 
 export function subscriptionName(value: string | undefined): string {
@@ -88,7 +93,8 @@ export async function readStoredSubscription(kv: KVNamespace, name: string) {
     return current.value !== null ? current : kv.getWithMetadata<SubscriptionMetadata>('subscription:' + name);
 }
 
-export async function saveHostedSubscription(kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string, requestedSubKey?: unknown) {
+export async function saveHostedSubscription(kv: KVNamespace, name: string, body: string, upstreamUserinfo?: string, requestedSubKey?: unknown,
+    fetchedBy: SubscriptionMetadata['fetchedBy'] = 'manual') {
     const bytes = encoder.encode(body).byteLength;
     if (bytes > maximumBytes) throw new HTTPException(413, { message: '订阅内容超过 8 MiB。' });
     if (/AGE-SECRET-KEY-1/i.test(body) || (typeof requestedSubKey === 'string' && /AGE-SECRET-KEY-1/i.test(requestedSubKey))) {
@@ -98,12 +104,17 @@ export async function saveHostedSubscription(kv: KVNamespace, name: string, body
     const previous = await readStoredSubscription(kv, name);
     const subKey = requestedSubKey !== undefined && requestedSubKey !== '' ? validatePassword(requestedSubKey)
         : previous.metadata?.subKey ?? (previous.value === null ? randomSubscriptionKey() : undefined);
-    let userinfo = upstreamUserinfo || details.userinfo;
-    if (userinfo && (encoder.encode(userinfo).length > 500 || /AGE-SECRET-KEY-1/i.test(userinfo))) {
-        userinfo = Object.entries(parseUserinfo(userinfo)).map(([key, value]) => key + '=' + value).join('; ') || undefined;
-    }
+    const parsed = providerNodes(body);
+    const nodes = usableProviderNodeCount(parsed);
+    if (!nodes) throw new HTTPException(422, { message: '订阅没有可下发的有效节点。' });
+    const names = parsed.map(node => String(node.name));
+    const fields = { ...parseUserinfo(details.userinfo ?? userinfoFromNodeNames(names)), ...parseUserinfo(upstreamUserinfo) };
+    const userinfo = Object.entries(fields).map(([key, value]) => key + '=' + value).join('; ') || undefined;
+    const remaining = remainingFromNodeNames(names);
+    const updatedAt = new Date().toISOString();
     const metadata: SubscriptionMetadata = {
-        ...details, userinfo, ...(subKey ? { subKey } : {}), bytes, updatedAt: new Date().toISOString()
+        contentType: details.contentType, nodes, userinfo, remaining, metrics: summarizeUserinfo(userinfo, remaining),
+        ...(subKey ? { subKey } : {}), bytes, updatedAt, fetchedAt: updatedAt, fetchedBy
     };
     if (encoder.encode(JSON.stringify(metadata)).byteLength >= 1024) throw new HTTPException(400, { message: '订阅元数据过长。' });
     await kv.put('sub:' + name, body, { metadata });
@@ -119,10 +130,15 @@ export class UpstreamSubscriptionError extends HTTPException {
 export async function fetchSubscription(source: string, timeout = 20_000, redirectLimit = 4) {
     const signal = AbortSignal.timeout(timeout);
     try {
-        const response = await fetchSubscriptionResponse(source, {
-            headers: { 'User-Agent': 'clash.meta', Accept: 'application/yaml, text/yaml, text/plain, */*', 'Cache-Control': 'no-store' },
+        const fetchWithAgent = (agent: string) => fetchSubscriptionResponse(source, {
+            headers: { 'User-Agent': agent, Accept: 'application/yaml, text/yaml, text/plain, */*', 'Cache-Control': 'no-store' },
             signal, cache: 'no-store', cf: { cacheTtlByStatus: { '200-599': -1 } }
         }, redirectLimit);
+        let response = await fetchWithAgent('clash-verge/v2.4.5');
+        if ([400, 403, 406].includes(response.status)) {
+            await response.body?.cancel();
+            response = await fetchWithAgent('Clash.Meta');
+        }
         if (!response.ok) {
             await response.body?.cancel();
             throw new UpstreamSubscriptionError(response.status);

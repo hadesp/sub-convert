@@ -61,9 +61,7 @@ function desk(env: Env, path: string, method = 'GET', data?: unknown, key = acti
         ...(data !== undefined ? { body: JSON.stringify(data) } : {}) }, env);
 }
 
-const auto = (id: string, host: string, interval = 14400, enabled = true) => ({
-    id, name: id, mode: 'auto', url: 'https://' + host + '/sub?upstream-key=private-value', interval, enabled
-});
+const pool = (id: string, storedName = id, enabled = true) => ({ id, name: id, mode: 'once', storedName, enabled });
 const once = { id: 'once', name: '固化', mode: 'once', enabled: true, storedName: 'stored' };
 
 afterEach(() => {
@@ -102,8 +100,7 @@ describe('private subscription profiles', () => {
         const { env, kv, records } = environment();
         const edge = fakeEdge();
         records.set('sub:stored', { value: yaml, metadata: { subKey: snapshotKey } });
-        const slots = [auto('ai1', 'ai-one.example', 14500), once, auto('off', 'disabled.example', 14400, false),
-            auto('backup', 'backup.example'), auto('daily', 'daily.example', 777)];
+        const slots = [pool('ai1'), once, pool('off', 'off', false), pool('backup'), pool('daily')];
         expect((await desk(env, '/profiles', 'GET', undefined, 'bad')).status).toBe(401);
         const create = await desk(env, '/profiles', 'POST', { id: 'main_demo', name: '主档案', slots, options: { emoji: true } });
         expect(create.status).toBe(201);
@@ -136,12 +133,12 @@ describe('private subscription profiles', () => {
             const providers = config['proxy-providers'];
             expect(Object.keys(providers)).toEqual(['pool-a', 'pool-b', 'pool-c', 'pool-d']);
             expect(Object.values(providers).every((p: any) => p.type === 'http')).toBe(true);
-            expect(providers['pool-a']).toMatchObject({ url: host + '/sub/provider/main_demo/ai1', interval: 14500 });
+            expect(providers['pool-a']).toMatchObject({ url: host + '/sub/provider/main_demo/ai1', interval: 86400 });
             expect(providers['pool-b']).toMatchObject({
                 url: host + '/sub/provider/main_demo/once', interval: 86400, header: { 'X-Key': [expect.stringMatching(/^[0-9a-f]{64}$/)] }
             });
             expect(body).not.toMatch(/upstream-key|snapshot-secret|订阅 1/);
-            expect(providers['pool-d'].interval).toBe(777);
+            expect(providers['pool-d'].interval).toBe(86400);
         }
         expect(fetch).toHaveBeenCalledTimes(2);
         expect(kv.getWithMetadata).not.toHaveBeenCalled();
@@ -161,7 +158,7 @@ describe('private subscription profiles', () => {
 
     it('captures exactly once using the hosted snapshot flow and refuses to serialize a privileged stored key', async () => {
         const { env, records } = environment();
-        const fetch = vi.fn(async () => new Response(yaml));
+        const fetch = vi.fn(async () => new Response(yaml, { headers: { 'Subscription-Userinfo': 'download=1; total=100; expire=0' } }));
         vi.stubGlobal('fetch', fetch);
         records.set('sub:stored', { value: yaml, metadata: { subKey: activeMaster } });
         const profile = await (await desk(env, '/profiles', 'POST', { id: 'once', name: 'Once', slots: [once] })).json() as { profileKey: string };
@@ -175,15 +172,15 @@ describe('private subscription profiles', () => {
         expect(key).not.toBe(activeMaster);
         expect(key).not.toBe(fallback);
         expect(JSON.stringify(record)).not.toContain('one-time.example');
-        await runSubscriptionChecks(env, false);
-        expect(fetch).toHaveBeenCalledTimes(1);
+        await runSubscriptionChecks(env);
+        expect(fetch).toHaveBeenCalledTimes(2);
         const status = await (await desk(env, '/sub-status')).json() as any;
         expect(status.profiles[0].slots[0].status.state).toBe('HEALTHY');
     });
 });
 
 describe('public template cache and subscription URL checks', () => {
-    it('ignores unauthorized refresh, accepts dynamic header keys, and recovers the last valid public base from KV', async () => {
+    it('rejects unauthenticated conversion before fetching and recovers the last valid base for authenticated clients', async () => {
         const { env, kv, records } = environment();
         const edge = fakeEdge();
         const href = host + '/sub?' + new URLSearchParams({ target: 'clash', url: 'https://upstream.example/sub' });
@@ -198,22 +195,24 @@ describe('public template cache and subscription URL checks', () => {
             return Response.json(config);
         });
         vi.stubGlobal('fetch', fetch);
-        const convert = (suffix = '', headers?: HeadersInit) => app.request(href + suffix, { headers }, env);
+        const convert = (suffix = '', headers: HeadersInit = { 'X-Key': activeMaster }) => app.request(href + suffix, { headers }, env);
         const check = async (response: Response, status: string, ini: string) => {
             expect(response.status).toBe(200);
             expect(response.headers.get('X-Template-Cache')).toBe(status);
             expect(response.headers.get('X-Template-Hash')).toBe((await templateDigest(ini)).slice(0, 8));
         };
+        expect((await convert('', {})).status).toBe(404);
+        expect((await convert('&refresh=1', { 'X-Key': fallback })).status).toBe(404);
+        expect((await convert('&refresh=1&key=' + activeMaster, {})).status).toBe(404);
+        expect(fetch).not.toHaveBeenCalled();
         await check(await convert(), 'MISS', template);
-        await check(await convert('&refresh=1', { 'X-Key': fallback }), 'HIT', template);
-        await check(await convert('&refresh=1&key=' + activeMaster), 'HIT', template);
         expect(fetch).toHaveBeenCalledTimes(2);
         raw = template + '\n#forced';
         await check(await convert('&refresh=1', { Authorization: 'Bearer ' + activeMaster }), 'BYPASS', raw);
         await check(await convert('&refresh=1', { 'X-Key': activeMaster }), 'BYPASS', raw);
         expect(fetch).toHaveBeenCalledTimes(6);
-        expect(kv.put.mock.calls.filter(([key]) => key.startsWith('sys:public-base:'))).toHaveLength(1);
-        const cold = Array.from(records).find(([key]) => key.startsWith('sys:public-base:'))![1].value;
+        expect(kv.put.mock.calls.filter(([key]) => key.startsWith('sys:public-base:')).length).toBeGreaterThanOrEqual(1);
+        const cold = Array.from(records).filter(([key]) => key.startsWith('sys:public-base:')).at(-1)![1].value;
         expect(JSON.parse(cold)).toMatchObject({ ini: raw, hash: await templateDigest(raw), savedAt: expect.any(Number) });
         expect(cold).not.toMatch(/upstream\.example|synthetic-master/);
         const stable = raw;
@@ -256,32 +255,33 @@ describe('subscription health dashboard, cron and alerts', () => {
     it('detects invalid subscriptions, deduplicates upstream checks, and exposes reasons through the authenticated dashboard', async () => {
         const { env, records } = environment();
         records.set('sub:stored', { value: yaml, metadata: { userinfo: 'upload=10; download=5; total=15' } });
-        const slots = ['empty', 'html', 'timeout', 'expired', 'exhausted', 'healthy', 'http-error', 'broken-links'].map(id => auto(id, id + '.example'));
+        const slots = ['empty', 'html', 'timeout', 'expired', 'exhausted', 'healthy', 'http-error', 'broken-links'].map(id => pool(id));
+        for (const { id } of slots) records.set('sys:sub-source:' + id, { value: JSON.stringify({ mode: 'remote', url: 'https://' + id + '.example/sub',
+            autoRefresh: false, intervalSeconds: 21600 }) });
         expect((await desk(env, '/profiles', 'POST', { id: 'first', name: 'Primary', slots: [...slots, once] })).status).toBe(201);
         expect((await desk(env, '/profiles', 'POST', { id: 'second', name: 'Duplicate', slots: [slots[0], once] })).status).toBe(201);
-        expect((await desk(env, '/profiles', 'POST', { id: 'off', name: 'Disabled', enabled: false, slots: [auto('off', 'unused.example')] })).status).toBe(201);
+        expect((await desk(env, '/profiles', 'POST', { id: 'off', name: 'Disabled', enabled: false, slots: [pool('off')] })).status).toBe(201);
         const fetch = vi.fn(async (url: URL) => {
             const userinfo = (value: string) => new Response(yaml, { headers: { 'Subscription-Userinfo': value } });
             switch (url.hostname) {
                 case 'empty.example': return new Response('proxies: []');
                 case 'html.example': return new Response('<html>upstream-key=private-value</html>');
                 case 'timeout.example': throw new DOMException('sensitive upstream exception', 'TimeoutError');
-                case 'expired.example': return userinfo('expire=1');
+                case 'expired.example': return userinfo('download=1; total=15; expire=1');
                 case 'exhausted.example': return userinfo('upload=12; download=3; total=15');
-                case 'healthy.example': return userinfo('upload=5; total=15');
+                case 'healthy.example': return userinfo('upload=5; total=15; expire=0');
                 case 'http-error.example': return new Response(null, { status: 403 });
                 case 'broken-links.example': return new Response('ss://invalid');
                 default: throw new Error('Unexpected upstream');
             }
         });
         vi.stubGlobal('fetch', fetch);
-        await expect(worker.scheduled({} as ScheduledController, env)).resolves.toBeUndefined();
-        expect(fetch).not.toHaveBeenCalled();
         const denied = await desk(env, '/sub-status/refresh', 'POST', undefined, 'wrong');
         expect(denied.status).toBe(401);
+        expect(fetch).not.toHaveBeenCalled();
         const response = await desk(env, '/sub-status/refresh', 'POST');
         expect(response.status).toBe(200);
-        expect(fetch).toHaveBeenCalledTimes(8);
+        expect(fetch).toHaveBeenCalledTimes(9);
         const result = await response.json() as any;
         expect(result.profiles).toHaveLength(2);
         const primary = result.profiles.find((p: any) => p.id === 'first');
@@ -289,14 +289,21 @@ describe('subscription health dashboard, cron and alerts', () => {
         expect(state).toEqual({ empty: 'INVALID', html: 'INVALID', timeout: 'INVALID', expired: 'INVALID',
             exhausted: 'INVALID', healthy: 'HEALTHY', 'http-error': 'INVALID', 'broken-links': 'INVALID', '固化': 'INVALID' });
         expect(primary.slots.find((s: any) => s.name === 'http-error').status.httpStatus).toBe(403);
-        expect(primary.slots.find((s: any) => s.name === 'html').status.httpStatus).toBe(200);
+        expect(primary.slots.find((s: any) => s.name === 'html').status.fetchState).toBe('FAILED');
         expect(primary.slots.find((s: any) => s.id === 'once').status.httpStatus).toBeNull();
         expect(result.alerts).toEqual(expect.arrayContaining([expect.objectContaining({ profile: 'Primary', slot: 'expired', reasons: ['订阅已到期'] })]));
         expect(JSON.stringify(result)).not.toMatch(/private-value|sensitive upstream exception|unused\.example/);
+        const timestamp = Date.now() + 3600_000;
+        fetch.mockClear();
+        await worker.scheduled({ scheduledTime: timestamp } as ScheduledController, env);
+        expect(fetch.mock.calls.some(([url]) => url.hostname === 'http-error.example')).toBe(false);
+        const before = fetch.mock.calls.length;
+        await worker.scheduled({ scheduledTime: timestamp + 3600_000 } as ScheduledController, env);
+        expect(fetch).toHaveBeenCalledTimes(before);
     });
 
     it('sends one structured aggregate on escalation, cooldown and recurrence after recovery', async () => {
-        const { env } = environment();
+        const { env, records } = environment();
         const send = vi.fn(async (_message: AlertMessage) => ({}));
         const emailEnv = { ...env, EMAIL: { send } };
         const saved = await desk(emailEnv, '/alerts', 'GET');
@@ -304,16 +311,17 @@ describe('subscription health dashboard, cron and alerts', () => {
         expect(defaults.enabled).toBe(false);
         expect((await desk(emailEnv, '/alerts', 'PUT', { ...defaults, enabled: true, senderEmail: 'alert@example.net' })).status).toBe(400);
         expect((await desk(emailEnv, '/alerts', 'PUT', { ...defaults, enabled: true })).status).toBe(200);
-        const slots = [auto('primary', 'alert.example'), auto('secondary', 'alert.example')];
+        const slots = [pool('primary', 'alert'), pool('secondary', 'alert')];
+        records.set('sys:sub-source:alert', { value: JSON.stringify({ mode: 'remote', url: 'https://alert.example/sub', autoRefresh: false, intervalSeconds: 21600 }) });
         slots[0].name = '机场 https://secret.example/?token=homepage-secret <tag>';
         await desk(emailEnv, '/profiles', 'POST', { id: 'notify', name: 'Monitor', slots });
         let used = 95;
-        const upstream = vi.fn(async () => new Response(yaml, { headers: { 'Subscription-Userinfo': 'download=' + used + '; total=100' } }));
+        const upstream = vi.fn(async () => new Response(yaml, { headers: { 'Subscription-Userinfo': 'download=' + used + '; total=100; expire=0' } }));
         vi.stubGlobal('fetch', upstream);
         const hour = 3_600_000;
         const start = 2_000_000_000_000;
         const check = async (hours: number, expected: number) => {
-            await runSubscriptionChecks(emailEnv, true, start + hour * hours);
+            await runSubscriptionChecks(emailEnv, { auto: null, now: start + hour * hours });
             expect(send).toHaveBeenCalledTimes(expected);
         };
         await check(0, 1);

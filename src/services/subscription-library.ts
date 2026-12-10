@@ -1,33 +1,86 @@
 import { HTTPException } from 'hono/http-exception';
+import { templateDigest } from '../core/confuse/public-cache';
+import { matchesKey, randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
 import { sourceUrl } from '../shared/sourceUrl';
-import { parseUserinfo, summarizeUserinfo } from '../shared/subscriptionUserinfo';
-import { fetchSubscription, readStoredSubscription, saveHostedSubscription, subscriptionName } from './hosted-subscriptions';
+import { summarizeUserinfo } from '../shared/subscriptionUserinfo';
+import { fetchSubscription, readStoredSubscription, saveHostedSubscription, subscriptionName, UpstreamSubscriptionError, type SubscriptionMetadata } from './hosted-subscriptions';
 
 export const libraryPrefix = 'sys:sub-source:';
 export const statusMapKey = 'sys:sub_status_map';
-export type LibrarySource = { mode: 'manual' } | { mode: 'remote'; url: string; autoRefresh: boolean; intervalSeconds: number };
-type LibraryStatus = ReturnType<typeof summarizeUserinfo> & { state: 'HEALTHY' | 'WARNING' | 'INVALID'; checkedAt: number; reason?: string };
-export interface StatusMap { profiles?: Record<string, unknown>; library?: Record<string, LibraryStatus>; cursor?: string }
+const attemptPrefix = 'sys:sub-attempt:';
+const syncKeyPrefix = 'sys:sub-sync:';
+export type LibrarySource = { mode: 'manual' } | { mode: 'remote'; url: string; autoRefresh: boolean; intervalSeconds: number; localOnly?: boolean };
+interface FetchAttempt { checkedAt: string; source: string; state: 'FAILED' | 'LOCAL_REQUIRED'; httpStatus: number | null; reason: string }
+export interface StatusMap { profiles?: Record<string, unknown>; cursor?: string }
 export const readStatusMap = async (kv: KVNamespace) => await kv.get<StatusMap>(statusMapKey, 'json') ?? {};
+
+export class PoolRefreshError extends HTTPException {
+    constructor(public readonly attempt: FetchAttempt, cause: unknown) {
+        super(cause instanceof HTTPException ? cause.status : 502, { message: attempt.reason, cause });
+    }
+}
 
 export function parseLibrarySource(input: Record<string, unknown>): LibrarySource {
     if (input.mode === 'manual') return { mode: 'manual' };
-    const { url, mode, intervalSeconds = 21600, autoRefresh = false } = input;
+    const { url, mode, intervalSeconds = 21600, autoRefresh = false, localOnly = false } = input;
     if (mode !== 'remote' || typeof url !== 'string' || url.length > 16_384 || /AGE-SECRET-KEY-1/i.test(url)
-        || !Number.isSafeInteger(intervalSeconds) || Number(intervalSeconds) < 3600 || typeof autoRefresh !== 'boolean') {
+        || !Number.isSafeInteger(intervalSeconds) || Number(intervalSeconds) < 3600 || typeof autoRefresh !== 'boolean' || typeof localOnly !== 'boolean') {
         throw new HTTPException(400, { message: '请填写公网远程地址，持续抓取间隔至少 3600 秒。' });
     }
-    return { mode, url: sourceUrl(url.trim()).href, intervalSeconds: Number(intervalSeconds), autoRefresh };
+    return { mode, url: sourceUrl(url.trim()).href, intervalSeconds: Number(intervalSeconds), autoRefresh, ...(localOnly ? { localOnly } : {}) };
 }
 
 export async function librarySource(kv: KVNamespace, name: string): Promise<LibrarySource> {
     return await kv.get<LibrarySource>(libraryPrefix + name, 'json') ?? { mode: 'manual' };
 }
 
-export async function refreshLibraryItem(kv: KVNamespace, name: string, source: LibrarySource, redirectLimit = 4) {
-    if (source.mode !== 'remote') throw new HTTPException(400, { message: '手动节点池无需抓取。' });
-    const { body, userinfo } = await fetchSubscription(source.url, 10_000, redirectLimit);
-    return saveHostedSubscription(kv, name, body, userinfo);
+export async function readFetchAttempt(kv: KVNamespace, name: string, source: LibrarySource) {
+    if (source.mode !== 'remote') return null;
+    const value = await kv.get<FetchAttempt>(attemptPrefix + name, 'json');
+    return value?.source === await templateDigest(source.url) ? value : null;
+}
+
+export function libraryMetrics(metadata?: SubscriptionMetadata | null, attempt?: FetchAttempt | null, now = Date.now()) {
+    const fetchedAt = metadata?.fetchedAt ?? metadata?.updatedAt ?? null;
+    const failed = attempt && (!fetchedAt || Date.parse(attempt.checkedAt) > Date.parse(fetchedAt)) ? attempt : null;
+    return { ...summarizeUserinfo(metadata?.userinfo, metadata?.remaining, now), nodes: metadata?.nodes ?? null,
+        fetchedBy: metadata?.fetchedBy ?? null, fetchedAt, lastAttemptAt: failed?.checkedAt ?? fetchedAt,
+        fetchState: failed?.state ?? (fetchedAt ? 'SUCCESS' : 'PENDING'),
+        httpStatus: failed ? failed.httpStatus : metadata?.fetchedBy === 'worker' ? 200 : null, fetchReason: failed?.reason ?? null };
+}
+
+export async function refreshLibraryItem(kv: KVNamespace, name: string, source: LibrarySource, redirectLimit = 1, subKey?: unknown) {
+    if (source.mode !== 'remote') throw new HTTPException(400, { message: '手动节点池可粘贴或上报新的节点内容。' });
+    if (source.localOnly || (await readFetchAttempt(kv, name, source))?.state === 'LOCAL_REQUIRED') {
+        throw new HTTPException(409, { message: '该节点池仅本地同步，请粘贴或从本地上报。' });
+    }
+    try {
+        const { body, userinfo } = await fetchSubscription(source.url, 10_000, redirectLimit);
+        return await saveHostedSubscription(kv, name, body, userinfo, subKey, 'worker');
+    } catch (error) {
+        const httpStatus = error instanceof UpstreamSubscriptionError ? error.httpStatus : null;
+        const checkedAt = new Date().toISOString();
+        const local = httpStatus === 403;
+        const reason = local ? '上游返回 403，后续仅本地同步。' : error instanceof HTTPException ? error.message : '抓取失败。';
+        const attempt: FetchAttempt = { checkedAt, source: await templateDigest(source.url),
+            state: local ? 'LOCAL_REQUIRED' : 'FAILED', httpStatus, reason };
+        await kv.put(attemptPrefix + name, JSON.stringify(attempt));
+        throw new PoolRefreshError(attempt, error);
+    }
+}
+
+export async function createSyncKey(kv: KVNamespace, name: string) {
+    const token = randomSubscriptionKey();
+    await kv.put(syncKeyPrefix + name, await templateDigest(token));
+    return token;
+}
+
+export async function verifySyncKey(kv: KVNamespace, name: string, token: string) {
+    return /^[a-zA-Z0-9_-]{32}$/.test(token) && matchesKey(await templateDigest(token), await kv.get(syncKeyPrefix + name) ?? undefined);
+}
+
+export async function deleteLibrarySettings(kv: KVNamespace, name: string) {
+    await Promise.all([libraryPrefix, attemptPrefix, syncKeyPrefix].map(prefix => kv.delete(prefix + name)));
 }
 
 export async function saveLibraryItem(kv: KVNamespace, name: string, input: Record<string, unknown>) {
@@ -35,47 +88,28 @@ export async function saveLibraryItem(kv: KVNamespace, name: string, input: Reco
     const source = parseLibrarySource(input);
     const oldSource = await librarySource(kv, name);
     const previous = await readStoredSubscription(kv, name);
+    const willFetch = source.mode === 'remote' && !source.localOnly && typeof input.content !== 'string'
+        && (previous.value === null || oldSource.mode !== 'remote' || oldSource.url !== source.url || input.fetchNow === true);
     let metadata = previous.metadata;
     if (source.mode === 'manual') {
         if (typeof input.content !== 'string' || !input.content.trim()) throw new HTTPException(400, { message: '请填写节点内容。' });
-        if (input.content !== previous.value || input.subKey) metadata = await saveHostedSubscription(kv, name, input.content, undefined, input.subKey);
-    } else if (previous.value === null || oldSource.mode !== 'remote' || oldSource.url !== source.url || input.fetchNow === true) {
-        const item = await fetchSubscription(source.url);
-        metadata = await saveHostedSubscription(kv, name, item.body, item.userinfo, input.subKey);
-    } else if (input.subKey) {
-        metadata = await saveHostedSubscription(kv, name, previous.value, previous.metadata?.userinfo, input.subKey);
+        metadata = await saveHostedSubscription(kv, name, input.content, typeof input.userinfo === 'string' ? input.userinfo : undefined, input.subKey);
+    } else if (typeof input.content === 'string' && input.content.trim()) {
+        metadata = await saveHostedSubscription(kv, name, input.content, typeof input.userinfo === 'string' ? input.userinfo : undefined, input.subKey, 'local');
+    } else if (input.subKey && !willFetch) {
+        if (previous.value === null || !previous.metadata) throw new HTTPException(400, { message: '请先固化节点，再设置订阅专属密码。' });
+        const subKey = validatePassword(input.subKey);
+        if (/AGE-SECRET-KEY-1/i.test(subKey)) throw new HTTPException(400, { message: '请勿上传 Age 私钥。' });
+        metadata = { ...previous.metadata, subKey };
+        await kv.put('sub:' + name, previous.value, { metadata });
     }
     if (JSON.stringify(oldSource) !== JSON.stringify(source)) await kv.put(libraryPrefix + name, JSON.stringify(source));
-    return { name, ...source, nodes: metadata?.nodes ?? null, updatedAt: metadata?.updatedAt ?? null, subKey: metadata?.subKey ?? null };
-}
-
-export async function scheduledLibrary(kv: KVNamespace, now = Date.now()) {
-    const map = await readStatusMap(kv);
-    const page = await kv.list({ prefix: libraryPrefix, limit: 20, cursor: map.cursor || undefined });
-    const statuses = Object.assign(Object.create(null) as Record<string, LibraryStatus>, map.library);
-    // Each eligible source is read once and permits just one redirect. At most
-    // 40 external fetch calls per schedule, with room for the alert channels.
-    for (let index = 0; index < page.keys.length; index += 3) {
-        await Promise.all(page.keys.slice(index, index + 3).map(async entry => {
-            const name = entry.name.slice(libraryPrefix.length);
-            const source = await librarySource(kv, name);
-            if (source.mode !== 'remote' || !source.autoRefresh) return;
-            const stored = await readStoredSubscription(kv, name);
-            const last = Math.max(Date.parse(stored.metadata?.updatedAt ?? '') || 0, statuses[name]?.checkedAt ?? 0);
-            if (last && now - last < source.intervalSeconds * 1000) return;
-            try {
-                const info = (await refreshLibraryItem(kv, name, source, 1)).userinfo;
-                const summary = summarizeUserinfo(info);
-                const { expire, total, upload, download } = parseUserinfo(info);
-                const expired = expire !== undefined && expire * 1000 <= now;
-                const exhausted = total !== undefined && (upload ?? 0) + (download ?? 0) >= total;
-                const warning = (summary.expire !== null && summary.expire * 1000 - now < 7 * 86400000)
-                    || (!!total && (summary.remainingBytes ?? 0) < total * 0.1);
-                statuses[name] = { ...summary, checkedAt: now, state: expired || exhausted ? 'INVALID' : warning ? 'WARNING' : 'HEALTHY' };
-            } catch {
-                statuses[name] = { ...summarizeUserinfo(stored.metadata?.userinfo), checkedAt: now, state: 'INVALID', reason: '抓取失败' };
-            }
-        }));
+    if (willFetch) {
+        try {
+            metadata = await refreshLibraryItem(kv, name, source, 1, input.subKey);
+        } catch (error) {
+            if (!(error instanceof PoolRefreshError) || error.attempt.state !== 'LOCAL_REQUIRED') throw error;
+        }
     }
-    return { ...map, library: statuses, cursor: page.list_complete ? '' : page.cursor };
+    return { name, ...source, nodes: metadata?.nodes ?? null, updatedAt: metadata?.updatedAt ?? null, subKey: metadata?.subKey ?? null };
 }

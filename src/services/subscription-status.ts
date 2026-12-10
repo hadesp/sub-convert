@@ -1,63 +1,113 @@
 import type { AppEnv } from '../bindings';
 import { HTTPException } from 'hono/http-exception';
 import { templateDigest } from '../core/confuse/public-cache';
-import { parseUserinfo, summarizeUserinfo } from '../shared/subscriptionUserinfo';
-import { fetchSubscription, readStoredSubscription, subscriptionDetails, UpstreamSubscriptionError } from './hosted-subscriptions';
+import { readStoredSubscription, type SubscriptionMetadata } from './hosted-subscriptions';
+import { providerNodes, usableProviderNodeCount } from './provider-nodes';
+import { parseUserinfo, remainingFromNodeNames, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
 import { readAlertConfig, sendAlertEmail, sendAlertWebhook, type AlertConfig } from './subscription-alerts';
-import { listProfiles, statusPrefix, type ProfileSlot } from './subscription-profiles';
+import { listProfiles, slotStatusKey, statusPrefix, type ProfileSlot } from './subscription-profiles';
+import { libraryMetrics, libraryPrefix, librarySource, PoolRefreshError, readFetchAttempt, readStatusMap, refreshLibraryItem, type StatusMap } from './subscription-library';
 
 type Health = 'HEALTHY' | 'WARNING' | 'INVALID';
 type AlertState = Exclude<Health, 'HEALTHY'>;
 interface Notice { state: AlertState; sentAt: number }
-import { readStatusMap, scheduledLibrary, statusMapKey, type StatusMap } from './subscription-library';
 
-const day = 86_400_000;
+const hour = 3_600_000;
+const day = 24 * hour;
 const cooldown = 3 * day;
+const localFreshness = 3 * day;
 const concurrency = 4;
+const refreshBudget = 12; // Two UAs and one redirect per UA, leaving room for notifications.
+export const inspectionConfigKey = 'sys:sub-inspection-config';
+const runPrefix = 'sys:sub-inspection-run:';
+const defaultInspection = { enabled: true, intervalHours: 6 };
+const eligibleIntervals = [1, 6, 12, 24];
 
-async function probeSlot(kv: KVNamespace, slot: ProfileSlot, config: AlertConfig, now: number) {
-    let quota: string | undefined;
-    let reason: string | undefined;
-    let httpStatus: number | null = null;
-    const started = Date.now();
-    try {
-        if (slot.mode === 'once') {
-            const snapshot = await readStoredSubscription(kv, slot.storedName);
-            if (snapshot.value === null) {
-                reason = '固化订阅不存在';
-            } else {
-                const details = await subscriptionDetails(snapshot.value, true);
-                quota = snapshot.metadata?.userinfo || details.userinfo;
-            }
-        } else {
-            const fetched = await fetchSubscription(slot.url, 10_000);
-            httpStatus = fetched.httpStatus;
-            const details = await subscriptionDetails(fetched.body, true);
-            quota = fetched.userinfo || details.userinfo;
-        }
-    } catch (error) {
-        // Never include upstream exceptions or raw response content in dashboard or alerts.
-        if (error instanceof UpstreamSubscriptionError) httpStatus = error.httpStatus;
-        reason = error instanceof HTTPException ? error.message : '无法读取或解析订阅';
-    }
-    const summary = summarizeUserinfo(quota);
-    const { upload, download, total, expire } = parseUserinfo(quota);
-    const errors: string[] = [];
-    const warnings: string[] = [];
-    if (reason) errors.push(reason);
-    if (expire !== undefined && expire * 1000 <= now) errors.push('订阅已到期');
-    else if (summary.expire !== null && summary.expire * 1000 - now < config.expiryDays * day) warnings.push('距到期不足 ' + config.expiryDays + ' 天');
-    if (total !== undefined && (upload ?? 0) + (download ?? 0) >= total) errors.push('流量已耗尽');
-    else if (total && summary.remainingBytes !== null && summary.remainingBytes / total * 100 < config.remainingPercent) {
-        warnings.push('剩余流量低于 ' + config.remainingPercent + '%');
-    }
-    const state: Health = errors.length ? 'INVALID' : warnings.length ? 'WARNING' : 'HEALTHY';
-    return { state, httpStatus, reasons: [...errors, ...warnings], ...summary, upload: upload ?? null, download: download ?? null,
-        checkedAt: new Date(now).toISOString(), latencyMs: Date.now() - started };
+interface Run {
+    checkedAt: string;
+    counts: Record<Health, number>;
+    cursor?: number;
+    libraryCursor?: string;
 }
 
-type Probe = Awaited<ReturnType<typeof probeSlot>>;
-type StoredStatus = Probe & { id: string; fingerprint: string; alert?: Notice };
+export async function readInspection(kv: KVNamespace, now = Date.now()) {
+    const [config, auto, manual] = await Promise.all([
+        kv.get<typeof defaultInspection>(inspectionConfigKey, 'json'),
+        kv.get<Run>(runPrefix + 'auto', 'json'),
+        kv.get<Run>(runPrefix + 'manual', 'json')
+    ]);
+    const settings = config ?? defaultInspection;
+    const due = auto ? Date.parse(auto.checkedAt) + settings.intervalHours * hour : now;
+    const next = Math.max(Math.ceil(due / hour) * hour, (Math.floor(now / hour) + 1) * hour);
+    return { ...settings, auto, manual, nextAutoAt: settings.enabled ? new Date(next).toISOString() : null };
+}
+
+export function parseInspection(input: Record<string, unknown>) {
+    const { enabled, intervalHours } = input;
+    if (typeof enabled !== 'boolean' || typeof intervalHours !== 'number' || !eligibleIntervals.includes(intervalHours)) {
+        throw new HTTPException(400, { message: '请选择每 1、6、12 或 24 小时巡检一次。' });
+    }
+    return { enabled, intervalHours };
+}
+
+export async function saveInspection(kv: KVNamespace, input: Record<string, unknown>) {
+    const settings = parseInspection(input);
+    await kv.put(inspectionConfigKey, JSON.stringify(settings));
+    return settings;
+}
+
+export function healthForPool(metadata: SubscriptionMetadata | null, attempt: Awaited<ReturnType<typeof readFetchAttempt>>,
+    config: AlertConfig, now: number, localOnly: boolean, hasSource: boolean) {
+    const metrics = libraryMetrics(metadata, attempt, now);
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (!metrics.nodes) errors.push('固化节点池没有有效节点');
+    const local = localOnly || attempt?.state === 'LOCAL_REQUIRED';
+    if (metrics.expire !== null && metrics.expire * 1000 <= now) errors.push('订阅已到期');
+    else if (metrics.expire !== null && metrics.expire * 1000 - now < config.expiryDays * day) warnings.push('距到期不足 ' + config.expiryDays + ' 天');
+    if (metrics.remainingBytes === 0) errors.push('流量已耗尽');
+    else if (metrics.remainingPercent !== null && metrics.remainingPercent < config.remainingPercent) warnings.push('剩余流量低于 ' + config.remainingPercent + '%');
+    if (local && metrics.fetchedAt && now - Date.parse(metrics.fetchedAt) > localFreshness) warnings.push('超过 3 天未本地同步');
+    if (metrics.fetchState === 'FAILED' && metrics.fetchReason) warnings.push(metrics.fetchReason);
+    if (hasSource && metrics.nodes && (metrics.remainingBytes === null || (metrics.expire === null && parseUserinfo(metadata?.userinfo).expire !== 0))) {
+        warnings.push('上游流量或到期信息不完整');
+    }
+    const state: Health = errors.length ? 'INVALID' : warnings.length ? 'WARNING' : 'HEALTHY';
+    return { ...metrics, state, localOnly: !!local, reasons: [...errors, ...warnings] };
+}
+
+async function probePool(kv: KVNamespace, name: string, config: AlertConfig, now: number, refresh: boolean, standalone = false) {
+    const source = await librarySource(kv, name);
+    let attempt = await readFetchAttempt(kv, name, source);
+    let metadata: SubscriptionMetadata | null;
+    let requested = false;
+    if (source.mode === 'remote' && refresh && !source.localOnly && attempt?.state !== 'LOCAL_REQUIRED') {
+        const previous = standalone ? (await readStoredSubscription(kv, name)).metadata : null;
+        const last = Math.max(Date.parse(previous?.fetchedAt ?? previous?.updatedAt ?? '') || 0, Date.parse(attempt?.checkedAt ?? '') || 0);
+        if (!standalone || (source.autoRefresh && now - last >= source.intervalSeconds * 1000)) {
+            requested = true;
+            try {
+                metadata = await refreshLibraryItem(kv, name, source);
+                return { probe: healthForPool(metadata, attempt, config, now, false, true), requested };
+            } catch (error) {
+                attempt = error instanceof PoolRefreshError ? error.attempt : await readFetchAttempt(kv, name, source);
+            }
+        }
+    }
+    const snapshot = await readStoredSubscription(kv, name);
+    metadata = snapshot.metadata;
+    if (snapshot.value && metadata?.nodes === undefined) {
+        const nodes = providerNodes(snapshot.value);
+        const names = nodes.map(node => String(node.name));
+        metadata = { ...metadata, nodes: usableProviderNodeCount(nodes), bytes: metadata?.bytes ?? 0,
+            updatedAt: metadata?.updatedAt ?? '', contentType: metadata?.contentType ?? '',
+            userinfo: metadata?.userinfo ?? userinfoFromNodeNames(names), remaining: metadata?.remaining ?? remainingFromNodeNames(names) };
+    }
+    return { probe: healthForPool(metadata, attempt, config, now, source.mode === 'remote' && source.localOnly === true, source.mode === 'remote'), requested };
+}
+
+type Probe = ReturnType<typeof healthForPool>;
+type StoredStatus = Probe & { id: string; fingerprint: string; checkedAt: string; alert?: Notice };
 
 function slotSource(slot: ProfileSlot) {
     return slot.mode === 'once' ? 'once\0' + slot.storedName : 'auto\0' + slot.url;
@@ -72,89 +122,113 @@ function alertLabel(name: string) {
         .replace(/(?:[?&]|\b)(?:token|key|password|auth|x-key)=\S+/gi, '[凭据]').slice(0, 80);
 }
 
-function fromMap(map: StatusMap, id: string): StoredStatus[] | undefined {
+async function legacyStatuses(kv: KVNamespace, map: StatusMap, id: string) {
     const value = map.profiles && Object.hasOwn(map.profiles, id) ? map.profiles[id] : undefined;
-    return Array.isArray(value) ? value : undefined;
+    return Array.isArray(value) ? value as StoredStatus[] : await kv.get<StoredStatus[]>(statusPrefix + id, 'json') ?? [];
 }
 
-export async function readStatusDashboard(kv: KVNamespace, live?: ReadonlyMap<string, StoredStatus[]>) {
-    const [profiles, map] = await Promise.all([listProfiles(kv), readStatusMap(kv)]);
-    const active = profiles.filter(profile => profile.enabled);
-    const entries = await Promise.all(active.map(async profile => {
-        const stored = live?.get(profile.id) ?? fromMap(map, profile.id) ?? await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
-        const statuses = new Map(stored?.map(status => [status.id, status]) ?? []);
+export async function readStatusDashboard(kv: KVNamespace, live?: ReadonlyMap<string, StoredStatus>, latestRun?: { manual: Run }) {
+    const [profiles, map, inspection] = await Promise.all([listProfiles(kv), readStatusMap(kv), readInspection(kv)]);
+    const entries = await Promise.all(profiles.filter(profile => profile.enabled).map(async profile => {
+        const legacy = await legacyStatuses(kv, map, profile.id);
         const slots = await Promise.all(profile.slots.map(async (slot, index) => {
-            const status = slot.enabled ? statuses.get(slot.id) : undefined;
+            const key = slotStatusKey(profile.id, slot.id);
+            const status = slot.enabled ? live?.get(key) ?? await kv.get<StoredStatus>(key, 'json')
+                ?? legacy.find(item => item.id === slot.id) : undefined;
             const current = status && status.fingerprint === await templateDigest(slotSource(slot)) ? status : undefined;
             return { id: slot.id, name: slot.name, slot: index + 1, enabled: slot.enabled,
-                storedName: slot.mode === 'once' ? slot.storedName : undefined,
-                status: current ?? null };
+                storedName: slot.mode === 'once' ? slot.storedName : undefined, status: current ?? null };
         }));
         return { id: profile.id, name: profile.name, slots };
     }));
-    return { profiles: entries, alerts: entries.flatMap(profile => profile.slots.flatMap(slot => {
+    const settings = { ...inspection, ...latestRun };
+    const lastCheckAt = [settings.auto?.checkedAt, settings.manual?.checkedAt].filter(Boolean).sort().at(-1) ?? null;
+    return { inspection: { ...settings, lastCheckAt }, profiles: entries, alerts: entries.flatMap(profile => profile.slots.flatMap(slot => {
         const state = slot.status?.state;
-        return state && state !== 'HEALTHY' ? [{ profileId: profile.id, profile: profile.name, slot: slot.name, state, reasons: slot.status!.reasons }] : [];
+        return state && state !== 'HEALTHY' ? [{ profileId: profile.id, slotId: slot.id, profile: profile.name, slot: slot.name, state, reasons: slot.status!.reasons }] : [];
     })) };
 }
 
-export async function runSubscriptionChecks(env: AppEnv, notify = true, now = Date.now(), profileId?: string, options?: { remote?: boolean; map?: StatusMap }) {
+export async function runSubscriptionChecks(env: AppEnv, options: { now?: number; profileId?: string; slotId?: string; auto?: Run | null } = {}) {
     const kv = env.SUB_KV;
-    if (!kv) return new Map<string, StoredStatus[]>();
-    const [allProfiles, config, map] = await Promise.all([listProfiles(kv), readAlertConfig(kv), options?.map ?? readStatusMap(kv)]);
-    const profiles = allProfiles.filter(profile => profile.enabled && (!profileId || profile.id === profileId));
-    const tasks = new Map<string, ProfileSlot>();
-    for (const profile of profiles) {
-        for (const slot of profile.slots) if (slot.enabled && (options?.remote !== false || slot.mode === 'once')) tasks.set(slotSource(slot), slot);
+    if (!kv) throw new HTTPException(503, { message: '订阅巡检未配置。' });
+    const automatic = Object.hasOwn(options, 'auto');
+    const now = options.now ?? Date.now();
+    const [allProfiles, config, map] = await Promise.all([listProfiles(kv), readAlertConfig(kv), readStatusMap(kv)]);
+    const profiles = allProfiles.filter(profile => profile.enabled && (!options.profileId || profile.id === options.profileId));
+    const tasks = profiles.flatMap(profile => profile.slots
+        .filter(slot => slot.enabled && (!options.slotId || options.slotId === slot.id))
+        .map(slot => ({ profile, slot })));
+    if (options.slotId && !tasks.length) throw new HTTPException(404, { message: '未找到已启用的槽位。' });
+    const names = [...new Set(tasks.flatMap(({ slot }) => slot.mode === 'once' ? [slot.storedName] : []))].sort();
+    const start = (options.auto?.cursor ?? 0) % (names.length || 1);
+    const ordered = names.slice(start).concat(names.slice(0, start));
+    let remaining = refreshBudget;
+    let nextCursor = 0;
+    const results = new Map<string, Probe>();
+    for (let index = 0; index < ordered.length; index += concurrency) {
+        const batch = ordered.slice(index, index + concurrency);
+        const checked = await Promise.all(batch.map((name, position) => probePool(kv, name, config, now, position < remaining)));
+        if (remaining > 0) nextCursor = (start + index + Math.min(remaining, batch.length)) % ordered.length;
+        checked.forEach(({ probe, requested }, position) => {
+            results.set(batch[position], probe);
+            if (requested) remaining--;
+        });
     }
-    const unique = Array.from(tasks);
-    const results = new Map<string, { probe: Probe; hash: string }>();
-    for (let index = 0; index < unique.length; index += concurrency) {
-        await Promise.all(unique.slice(index, index + concurrency).map(async ([source, slot]) => {
-            const [probe, hash] = await Promise.all([probeSlot(kv, slot, config, now), templateDigest(source)]);
-            results.set(source, { probe, hash });
+    let libraryCursor = options.auto?.libraryCursor;
+    if (automatic && remaining > 0) {
+        const page = await kv.list({ prefix: libraryPrefix, limit: remaining, cursor: libraryCursor || undefined });
+        libraryCursor = page.list_complete ? '' : page.cursor;
+        await Promise.all(page.keys.map(entry => {
+            const name = entry.name.slice(libraryPrefix.length);
+            return results.has(name) ? undefined : probePool(kv, name, config, now, true, true);
         }));
     }
+
     const pending: { status: StoredStatus; state: AlertState; line: string }[] = [];
-    const records = await Promise.all(profiles.map(async profile => {
-        const before = fromMap(map, profile.id) ?? await kv.get<StoredStatus[]>(statusPrefix + profile.id, 'json');
-        const previous = new Map(before?.map(status => [status.id, status]) ?? []);
-        const statuses = profile.slots.filter(slot => slot.enabled).map(slot => {
-            const result = results.get(slotSource(slot));
-            const old = previous.get(slot.id);
-            if (!result) return old;
-            const state = result.probe.state;
-            const alert = state !== 'HEALTHY' && old?.fingerprint === result.hash ? old.alert : undefined;
-            const status: StoredStatus = { ...result.probe, id: slot.id, fingerprint: result.hash, alert };
-            if (state !== 'HEALTHY' && alertDue(state, alert, now)) {
-                pending.push({ status, state, line: alertLabel(profile.name) + ' / ' + alertLabel(slot.name) + ' [' + state + '] ' + status.reasons.join('、') });
-            }
-            return status;
-        });
-        return { id: profile.id, statuses: statuses.filter(status => status !== undefined) };
+    const checkedAt = new Date(now).toISOString();
+    const legacy = new Map(await Promise.all(profiles.map(async profile => [profile.id, await legacyStatuses(kv, map, profile.id)] as const)));
+    const records = await Promise.all(tasks.map(async ({ profile, slot }) => {
+        const key = slotStatusKey(profile.id, slot.id);
+        const [old, fingerprint] = await Promise.all([kv.get<StoredStatus>(key, 'json'), templateDigest(slotSource(slot))]);
+        const previous = old ?? legacy.get(profile.id)?.find(status => status.id === slot.id);
+        const probe = slot.mode === 'once' ? results.get(slot.storedName)! : {
+            ...healthForPool(null, null, config, now, false, false), reasons: ['旧槽位等待迁移到订阅库']
+        };
+        const { state } = probe;
+        const alert = state !== 'HEALTHY' && previous?.fingerprint === fingerprint ? previous.alert : undefined;
+        const status: StoredStatus = { ...probe, id: slot.id, checkedAt, fingerprint, alert };
+        if (state !== 'HEALTHY' && alertDue(state, alert, now)) {
+            pending.push({ status, state, line: alertLabel(profile.name) + ' / ' + alertLabel(slot.name) + ' [' + state + '] ' + status.reasons.join('、') });
+        }
+        return [key, status] as const;
     }));
 
-    if (notify && config.enabled && pending.length) {
+    if (automatic && config.enabled && pending.length) {
         const lines = pending.map(item => item.line);
         const webhook = config.webhookUrl || env.ALERT_WEBHOOK_URL;
-        const emailDelivery = env.EMAIL ? sendAlertEmail(env, config, '订阅巡检告警', lines) : undefined;
-        const webhookDelivery = webhook ? sendAlertWebhook(webhook, lines) : undefined;
-        const [emailResult, webhookResult] = await Promise.allSettled([emailDelivery, webhookDelivery]);
-        if (emailResult.status === 'rejected') console.warn('[subscription-status] email delivery failed');
-        if (webhookResult.status === 'rejected') console.warn('[subscription-status] webhook delivery failed');
-        if (emailDelivery ? emailResult.status === 'fulfilled' : webhookDelivery && webhookResult.status === 'fulfilled') {
+        const deliveries = await Promise.allSettled([
+            ...(env.EMAIL ? [sendAlertEmail(env, config, '订阅巡检告警', lines)] : []),
+            ...(webhook ? [sendAlertWebhook(webhook, lines)] : [])
+        ]);
+        if (deliveries.some(delivery => delivery.status === 'rejected')) console.warn('[subscription-status] alert delivery failed');
+        if (deliveries.some(delivery => delivery.status === 'fulfilled')) {
             for (const item of pending) item.status.alert = { state: item.state, sentAt: now };
         }
     }
-    const activeIds = new Set(allProfiles.map(profile => profile.id));
-    const existing = Object.fromEntries(Object.entries(map.profiles ?? {}).filter(([id]) => activeIds.has(id)));
-    const profilesMap = { ...existing, ...Object.fromEntries(records.map(record => [record.id, record.statuses])) };
-    await kv.put(statusMapKey, JSON.stringify({ ...map, profiles: profilesMap }));
-    return new Map(records.map(record => [record.id, record.statuses]));
+    const counts = { HEALTHY: 0, WARNING: 0, INVALID: 0 };
+    await Promise.all(records.map(async ([key, status]) => {
+        counts[status.state]++;
+        await kv.put(key, JSON.stringify(status));
+    }));
+    const run: Run = { checkedAt, counts, ...(automatic ? { cursor: nextCursor, libraryCursor } : {}) };
+    await kv.put(runPrefix + (automatic ? 'auto' : 'manual'), JSON.stringify(run));
+    return { live: new Map(records), run };
 }
 
-export async function runScheduledSubscriptionChecks(env: AppEnv) {
+export async function runScheduledSubscriptionChecks(env: AppEnv, now = Date.now()) {
     if (!env.SUB_KV) return;
-    const map = await scheduledLibrary(env.SUB_KV);
-    await runSubscriptionChecks(env, true, Date.now(), undefined, { remote: false, map });
+    const config = await readInspection(env.SUB_KV, now);
+    if (!config.enabled || (config.auto && now < Date.parse(config.auto.checkedAt) + config.intervalHours * hour)) return;
+    await runSubscriptionChecks(env, { now, auto: config.auto });
 }

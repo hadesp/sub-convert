@@ -95,6 +95,7 @@
 | ----------------- | ------------------------------ | -------------------------- |
 | `DATABASE_DRIVER` | 数据库驱动，留空则关闭短链     | `sqlite`                   |
 | `SQLITE_PATH`     | SQLite 数据库文件路径          | `/data/sub-convert.sqlite` |
+| `ADMIN_KEY`       | Node / Docker 的 `/sub` 鉴权密钥，请通过 `X-Key` 或 `Authorization: Bearer` 请求头传入 | 未配置时 `/sub` 关闭 |
 | `PORT`            | HTTP 服务端口                  | `3000`                     |
 | `HOST`            | 监听地址                       | `0.0.0.0`                  |
 | `SHORT_URL_KEY`   | 短链管理页访问密钥（推荐配置） | 无                         |
@@ -132,6 +133,8 @@ pnpm build:node     # 仅 Node 产物
 ```bash
 pnpm deploy   # 等价于 wrangler deploy
 ```
+
+在 Desk 的订阅库打开「本地同步」可粘贴订阅正文和 `Subscription-Userinfo` 响应头。要在电脑或 OpenWrt 定时执行，可在定时任务环境中配置 `UPSTREAM_URL`、窗口里显示的 `DESK_SYNC_URL` 和该池生成的 `DESK_POOL_KEY`，运行 `sh scripts/sync-desk-pool.sh`。同步密钥仅能向对应节点池上报。
 
 ### ☁️ 部署方式二：Cloudflare Pages（直接上传）
 

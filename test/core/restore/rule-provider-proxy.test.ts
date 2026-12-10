@@ -70,7 +70,7 @@ describe('HTTP rule provider download proxy defaults', () => {
         }));
         const url = new URL('https://worker.example/sub');
         url.search = new URLSearchParams({ target: 'clash', url: 'https://subscription.example/fixture', expand: 'false', classic: 'true' }).toString();
-        const response = await app.fetch(new Request(url), {} as Env);
+        const response = await app.fetch(new Request(url, { headers: { 'X-Key': 'converter-fixture' } }), { ADMIN_KEY: 'converter-fixture' } as Env);
         expect(response.status).toBe(200);
         const config = load(await response.text()) as ClashType;
         const proxy = '♻️ 自动选择';
@@ -105,7 +105,8 @@ describe('HTTP rule provider download proxy defaults', () => {
         const sources = Array.from({ length: count }, (_, i) => 'https://subscription.example/' + (i + 1));
         const url = new URL('https://worker.example/sub');
         url.search = new URLSearchParams({ target: 'clash', url: sources.join('|') }).toString();
-        const response = await app.fetch(new Request(url, { headers: { 'User-Agent': 'clash.meta/regression' } }), {} as Env);
+        const response = await app.fetch(new Request(url, { headers: { 'User-Agent': 'clash.meta/regression', 'X-Key': 'converter-fixture' } }),
+            { ADMIN_KEY: 'converter-fixture' } as Env);
         expect(response.status).toBe(200);
         expect(response.headers.get('Cache-Control')).toBe('no-store');
         const config = load(await response.text()) as ClashType;

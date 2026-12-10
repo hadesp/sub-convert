@@ -7,13 +7,15 @@ import { authHeaderName, isIndependentKey, optionalRecipient } from './desk-secu
 export const profilePrefix = 'profile:';
 export const keyPrefix = 'sys:profile-key:';
 export const statusPrefix = 'sub-status:';
+export const slotStatusKey = (profileId: string, slotId: string) => 'sys:sub-slot-status:' + profileId + ':' + slotId;
 
 interface Slot {
     id: string;
     name: string;
     enabled: boolean;
 }
-export type ProfileSlot = Slot & ({ mode: 'auto'; url: string; interval: number } | { mode: 'once'; storedName: string });
+export type ProfileSlot = Slot & ({ mode: 'auto'; url: string; interval: number }
+    | { mode: 'once'; storedName: string; interval?: number; previousTokenDigest?: string });
 export interface SubscriptionProfile {
     id: string;
     name: string;
@@ -59,7 +61,7 @@ function displayName(value: unknown): string {
     return value.trim();
 }
 
-export function parseProfile(id: string, input: Record<string, unknown>): SubscriptionProfile {
+export function parseProfile(id: string, input: Record<string, unknown>, restore = false): SubscriptionProfile {
     if (/AGE-SECRET-KEY-1/i.test(JSON.stringify(input))) throw bad('档案只能保存 Age 公钥。');
     const { name, slots, options, enabled = true, headerAuthOnly = true } = input;
     if (!Array.isArray(slots) || slots.length > 32 || typeof enabled !== 'boolean' || typeof headerAuthOnly !== 'boolean') {
@@ -75,12 +77,17 @@ export function parseProfile(id: string, input: Record<string, unknown>): Subscr
         ids.add(id);
         const slot = { id, enabled, name: displayName(entry.name) };
         if (entry.mode === 'once') {
-            return { ...slot, mode: 'once', storedName: subscriptionName(typeof entry.storedName === 'string' ? entry.storedName.trim() : undefined) };
+            const storedName = subscriptionName(typeof entry.storedName === 'string' ? entry.storedName.trim() : undefined);
+            const interval = restore && typeof entry.interval === 'number' && Number.isSafeInteger(entry.interval) && entry.interval > 0 ? entry.interval : undefined;
+            const previousTokenDigest = restore && typeof entry.previousTokenDigest === 'string'
+                && /^[a-f0-9]{64}$/.test(entry.previousTokenDigest) ? entry.previousTokenDigest : undefined;
+            return { ...slot, mode: 'once', storedName, interval, previousTokenDigest };
         }
-        if (entry.mode !== 'auto' || typeof entry.url !== 'string' || entry.url.length > 16_384) throw bad('定期刷新槽位需要有效的公网链接。');
-        const interval = entry.interval ?? 14400;
-        if (typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval < 1) throw bad('刷新间隔必须为正整数秒。');
-        return { ...slot, mode: 'auto', url: sourceUrl(entry.url.trim()).href, interval };
+        if (restore && entry.mode === 'auto' && typeof entry.url === 'string' && entry.url.length <= 16_384
+            && typeof entry.interval === 'number' && Number.isSafeInteger(entry.interval) && entry.interval > 0) {
+            return { ...slot, mode: 'auto', url: sourceUrl(entry.url.trim()).href, interval: entry.interval };
+        }
+        throw bad('请先将旧槽位迁移到订阅库，再保存档案。');
     });
     const defaults: Record<string, string> = { target: 'clash' };
     if (options !== undefined) {
@@ -135,6 +142,13 @@ export async function saveProfile(kv: KVNamespace, input: Record<string, unknown
     if (!id && previous) throw new HTTPException(409, { message: '此档案 ID 已存在。' });
     if (id && !previous) throw new HTTPException(404, { message: '订阅档案不存在。' });
     const profile = parseProfile(profileId, input);
+    for (const slot of profile.slots) {
+        const old = previous?.slots.find(entry => entry.id === slot.id);
+        if (slot.mode === 'once' && old?.mode === 'once' && old.storedName === slot.storedName) {
+            slot.previousTokenDigest = old.previousTokenDigest;
+            slot.interval = old.interval;
+        }
+    }
     if (profile.uaSecret && !isIndependentKey(profile.uaSecret, masterKey, fallback)) throw bad('请使用独立的 User-Agent 暗号。');
     const custom = input.profileKey === undefined ? undefined : validatePassword(input.profileKey, 8);
     if (custom !== undefined && !independentKey(custom, masterKey, fallback)) throw bad('档案密钥需为独立的可见 ASCII 字符，且不能使用管理密码。');
@@ -155,6 +169,8 @@ export async function resetProfileKey(kv: KVNamespace, id: string): Promise<stri
 
 export async function deleteProfile(kv: KVNamespace, id: string): Promise<void> {
     if (!isProfileId(id)) return;
+    const profile = await readProfile(kv, id);
     await kv.delete(profilePrefix + id);
-    await Promise.all([kv.delete(keyPrefix + id), kv.delete(statusPrefix + id)]);
+    const keys = [keyPrefix + id, statusPrefix + id, ...(profile?.slots.map(slot => slotStatusKey(id, slot.id)) ?? [])];
+    await Promise.all(keys.map(key => kv.delete(key)));
 }

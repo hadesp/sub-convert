@@ -14,7 +14,7 @@ export default {
         const boundEnv: Env = { ...env, SHORT_URL_ENABLED: repo !== null };
         return app.fetch(request, boundEnv, ctx);
     },
-    async scheduled(_event: ScheduledController, env: Env): Promise<void> {
-        await runScheduledSubscriptionChecks(env);
+    async scheduled(event: ScheduledController, env: Env): Promise<void> {
+        await runScheduledSubscriptionChecks(env, event.scheduledTime);
     }
 } satisfies ExportedHandler<Env>;

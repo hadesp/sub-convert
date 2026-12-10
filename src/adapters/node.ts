@@ -28,6 +28,7 @@ async function bootstrap(): Promise<void> {
         LOCK_BACKEND: parseBool(process.env.LOCK_BACKEND),
         REMOTE_CONFIG: process.env.REMOTE_CONFIG,
         CHUNK_COUNT: process.env.CHUNK_COUNT,
+        ADMIN_KEY: process.env.ADMIN_KEY,
         SHORT_URL_ENABLED: shortUrlEnabled,
         SHORT_URL_KEY: process.env.SHORT_URL_KEY
     };
