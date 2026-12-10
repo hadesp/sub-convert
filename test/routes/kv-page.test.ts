@@ -317,6 +317,31 @@ describe('cookie-only Desk pages', () => {
         expect(JSON.stringify(payload)).not.toContain(upstream);
     });
 
+    it('returns to the profile list without navigating or reloading and can reopen the same profile', async () => {
+        const { get, fetch, location, history } = runtime(kvPage, { hash: '#profiles' });
+        await settle();
+        const nav = get('profile-nav');
+        nav.firstElementChild.trigger('click');
+        expect(get('profile-editor').hidden).toBe(false);
+
+        const back = get('profile-back');
+        expect(back.type).toBe('button');
+        const requestCount = fetch.mock.calls.length;
+        back.trigger('click');
+        expect(get('profile-editor').hidden).toBe(true);
+        expect(get('profile-empty').hidden).toBe(false);
+        expect(get('profile-select').value).toBe('');
+        expect(nav.firstElementChild.getAttribute('aria-pressed')).toBe('false');
+        expect(nav.firstElementChild.focus).toHaveBeenCalledOnce();
+        expect(fetch).toHaveBeenCalledTimes(requestCount);
+        expect(location.reload).not.toHaveBeenCalled();
+        expect(history.pushState).not.toHaveBeenCalled();
+
+        nav.firstElementChild.trigger('click');
+        expect(get('profile-editor').hidden).toBe(false);
+        expect(get('profile-select').value).toBe('primary');
+    });
+
     it('debounces rule requests, renders expandable result groups and clears the preview', async () => {
         const { get, request, runRuleTimer } = runtime();
         await settle();

@@ -14,6 +14,7 @@ export const deskProfilePanel = String.raw`
         <div class="profile-intro">
           <h2 id="profile-detail-title">档案设置</h2>
           <div class="actions">
+            <button id="profile-back" class="btn-ghost" type="button">返回档案列表</button>
             <button id="profile-copy" class="btn-secondary" type="button">复制订阅链接</button>
           </div>
         </div>
@@ -485,6 +486,13 @@ export const deskProfileScript = String.raw`
     edit(profile && { ...profile, saved: true });
   }
   get('profile-select').addEventListener('change', selectProfile);
+  get('profile-back').addEventListener('click', () => {
+    const previousId = active?.id;
+    get('profile-select').value = '';
+    selectProfile();
+    const previousCard = Array.from(get('profile-nav').children).find(card => card.dataset.profileId === previousId);
+    (previousCard ?? get('profile-new')).focus();
+  });
   get('profile-new').addEventListener('click', () => {
     get('profile-select').value = '';
     edit({ id: '', name: '', enabled: true, headerAuthOnly: true, options: {}, slots: [] });
@@ -504,7 +512,8 @@ export const deskProfileScript = String.raw`
   get('profile-editor').addEventListener('submit', async event => {
     event.preventDefault();
     if (!active) return;
-    const submit = get('profile-save'); submit.disabled = true;
+    const submit = get('profile-save'), back = get('profile-back');
+    submit.disabled = back.disabled = true;
     try {
       const incomplete = active.slots.find(slot => slot.mode !== 'once' || !slot.name.trim() || !slot.storedName);
       if (incomplete) {
@@ -537,7 +546,7 @@ export const deskProfileScript = String.raw`
       report('profile-message', '档案已保存。', 'success');
       loadDashboard().catch(error => report('monitor-status', error.message, 'error'));
     } catch (error) { report('profile-message', error.message, 'error'); }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = back.disabled = false; }
   });
   async function copy(value, label) {
     try {
