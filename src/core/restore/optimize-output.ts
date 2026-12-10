@@ -36,6 +36,39 @@ function normalizeMrsProviders(config: ClashType) {
     return namesByUrl;
 }
 
+function configureFullFakeIpFilter(config: ClashType, mrs: Map<string, string>): void {
+    const privateProvider = mrs.get(geositeMrs + 'private.mrs');
+    const gamesProvider = mrs.get(geositeMrs + 'category-games@cn.mrs');
+    if (!privateProvider || !gamesProvider) return;
+
+    const dns = config.dns ?? {};
+    const mode = dns['fake-ip-filter-mode'] ?? 'blacklist';
+    if (mode !== 'blacklist') return;
+
+    const providers = config['rule-providers'];
+    const appleProviders = ['apple-cn', 'apple-pki'].map(category => {
+        const url = geositeMrs + category + '.mrs';
+        const existing = mrs.get(url);
+        if (existing) return existing;
+        let name = category;
+        for (let suffix = 2; Object.hasOwn(providers, name); suffix++) name = category + '_' + suffix;
+        providers[name] = {
+            type: 'http', behavior: 'domain', format: 'mrs', url,
+            path: './rule_provider/' + name + '.mrs', interval: 86400, proxy: providers[privateProvider].proxy
+        };
+        return name;
+    });
+    const filters = [privateProvider, ...appleProviders, gamesProvider].map(name => 'rule-set:' + name);
+    const existingFilters = (dns['fake-ip-filter'] ?? []).filter((value: string) => !/^geosite:/i.test(value.trim()));
+    config.dns = {
+        ...dns,
+        'fake-ip-filter-mode': mode,
+        'fake-ip-filter': [...new Set([...filters, '+.captive.apple.com', '+.push.apple.com',
+            '*.lan', '*.local', '+.pool.ntp.org', '+.msftconnecttest.com', '+.msftncsi.com', '+.stun.*.*', '+.edu.cn',
+            ...existingFilters])]
+    };
+}
+
 /** Final output policy, outside the cached public template and node-pool generation. */
 export function optimizeClashOutput(config: ClashType): void {
     delete config['x-sub-convert'];
@@ -124,4 +157,5 @@ export function optimizeClashOutput(config: ClashType): void {
     }
     if (Object.keys(providers).length) config['rule-providers'] = providers;
     config.rules = rules;
+    configureFullFakeIpFilter(config, mrs);
 }

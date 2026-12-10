@@ -37,6 +37,32 @@ describe('final Clash output optimization', () => {
         expect(Object.keys(c['rule-providers'])).toHaveLength(2);
     });
 
+    it('adds DNS-only MRS providers and reuses the Full template providers without adding routing rules', () => {
+        const rules = ['RULE-SET,private,🎯 全球直连', 'DOMAIN-SUFFIX,edu.cn,🎯 全球直连',
+            'DOMAIN-SUFFIX,cn,🎯 全球直连', 'RULE-SET,category-games@cn,🎯 全球直连', 'MATCH,🎯 全球直连'];
+        const c = config(rules);
+        const source = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/';
+        const provider = (name: string) => ({
+            type: 'http', behavior: 'domain', format: 'mrs', url: source + name + '.mrs',
+            path: './rule_provider/' + name + '.mrs', interval: 86400, proxy: '♻️ 自动选择'
+        });
+        c['rule-providers'] = { private: provider('private'), 'category-games@cn': provider('category-games@cn') };
+        c.dns = { ipv6: false, 'fake-ip-filter': ['geosite:google-cn', '*.home'] };
+        optimizeClashOutput(c);
+        expect(c.rules).toEqual(rules);
+        expect(c['rule-providers']).toEqual({
+            private: provider('private'), 'category-games@cn': provider('category-games@cn'),
+            'apple-cn': provider('apple-cn'), 'apple-pki': provider('apple-pki')
+        });
+        expect(c.dns).toEqual({ ipv6: false, 'fake-ip-filter-mode': 'blacklist',
+            'fake-ip-filter': ['rule-set:private', 'rule-set:apple-cn', 'rule-set:apple-pki', 'rule-set:category-games@cn',
+                '+.captive.apple.com', '+.push.apple.com', '*.lan', '*.local', '+.pool.ntp.org',
+                '+.msftconnecttest.com', '+.msftncsi.com', '+.stun.*.*', '+.edu.cn', '*.home'] });
+        const first = structuredClone(c);
+        optimizeClashOutput(c);
+        expect(c).toEqual(first);
+    });
+
     it('compacts thousands of expanded rules without losing whitelists or exact-domain/IP exceptions', () => {
         const c = config(['GEOSITE,private,🎯 全球直连', 'DOMAIN,allow.example,🎯 全球直连',
             ...Array.from({ length: 2400 }, (_, i) => 'DOMAIN-SUFFIX,ad' + i + '.example,🛑 广告过滤'),
