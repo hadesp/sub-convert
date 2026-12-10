@@ -264,9 +264,16 @@ describe('cookie-only Desk pages', () => {
         const { get, request, clipboard, history } = runtime();
         await settle();
         expect(get('view-profiles').hidden).toBe(false);
+        const card = get('profile-nav').firstElementChild;
+        expect(card.textContent).toContain('2 槽位');
+        expect(card.getAttribute('aria-pressed')).toBe('false');
+        expect(get('profile-select').value).toBe('');
+        expect(get('profile-empty').hidden).toBe(false);
+        expect(get('profile-editor').hidden).toBe(true);
+        card.trigger('click');
         expect(get('profile-select').value).toBe('primary');
-        expect(get('profile-nav').firstElementChild.textContent).toContain('2 槽位');
-        expect(get('profile-panel').hidden).toBe(false);
+        expect(get('profile-empty').hidden).toBe(true);
+        expect(get('profile-editor').hidden).toBe(false);
         expect(get('profile-message').textContent).toBe('');
         await get('profile-copy').trigger('click');
         await get('header-copy').trigger('click');
@@ -281,6 +288,8 @@ describe('cookie-only Desk pages', () => {
         expect(payload.options).toMatchObject({ target: 'clash', emoji: 'true' });
         expect(payload.slots.map((slot: { id: string }) => slot.id)).toEqual(['local', 'ai']);
         expect(payload.slots[0]).toEqual(profile.slots[1]);
+        expect(get('profile-select').value).toBe('primary');
+        expect(get('profile-editor').hidden).toBe(false);
         expect(get('desk-alert-banner').dataset.health).toBe('INVALID');
         expect(get('health-invalid').textContent).toBe('1');
         get('desk-alert-banner').querySelector('button').trigger('click');
@@ -293,6 +302,7 @@ describe('cookie-only Desk pages', () => {
     it('starts with all slots collapsed, opens just one, and saves library associations without source URLs', async () => {
         const { get, request } = runtime();
         await settle();
+        get('profile-nav').firstElementChild.trigger('click');
         const [first, second] = get('profile-slots').children;
         expect(first.querySelector('.slot-fields').hidden).toBe(true);
         expect(second.querySelector('.slot-fields').hidden).toBe(true);

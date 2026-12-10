@@ -477,7 +477,7 @@ export const deskProfileScript = String.raw`
       renderProfileNavigation();
       return;
     }
-    select.value = profiles.some(profile => profile.id === preferred) ? preferred : profiles[0]?.id ?? '';
+    select.value = profiles.some(profile => profile.id === preferred) ? preferred : '';
     selectProfile();
   }
   function selectProfile() {
@@ -742,7 +742,7 @@ export const deskProfileScript = String.raw`
 
   globalThis.addEventListener('desk-snapshots-loaded', renderSlots);
   globalThis.addEventListener('desk-restore-complete', () => {
-    loadProfiles().catch(error => report('profile-message', error.message, 'error'));
+    loadProfiles(active?.saved ? active.id : undefined).catch(error => report('profile-message', error.message, 'error'));
     loadDashboard().catch(error => report('monitor-status', error.message, 'error'));
   });
   loadProfiles().catch(error => report('profile-message', error.message, 'error'));
