@@ -22,6 +22,9 @@ export interface AppEnv {
     ALERT_WEBHOOK_URL?: string;
     EMAIL?: { send(message: AlertMessage): Promise<unknown> };
     SUB_KV?: KVNamespace;
+    STATE_STORE?: DurableObjectNamespace;
+    REQUEST_RATE?: { limit(input: { key: string }): Promise<{ success: boolean }> };
+    LOGIN_RATE?: { limit(input: { key: string }): Promise<{ success: boolean }> };
 }
 
 /** Hono Context Variables，用于跨中间件传递依赖 */

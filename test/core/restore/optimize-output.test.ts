@@ -8,12 +8,12 @@ function config(rules: string[]): ClashType {
 }
 
 describe('final Clash output optimization', () => {
-    it('places campus rules before Bing, normalizes GEOIP cn and leaves all other rules in order', () => {
+    it('converts GeoSite and preserves explicit services before domestic suffix fallback', () => {
         const c = config(['GEOSITE,private,🎯 全球直连', 'GEOIP,private,🎯 全球直连,no-resolve',
             'DOMAIN,cn.bing.com,Ⓜ️ 微软服务', 'DOMAIN,custom.example,🎯 全球直连',
             'GEOIP,cn,🎯 全球直连,no-resolve', 'MATCH,🐟 漏网之鱼']);
-        const expected = [...c.rules]; expected.splice(2, 0, 'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连');
-        expected[6] = 'GEOIP,cn,🎯 全球直连';
+        const expected = [...c.rules]; expected[0] = 'RULE-SET,mrs-private,🎯 全球直连';
+        expected.splice(4, 0, 'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连');
         optimizeClashOutput(c);
         expect(c.rules).toEqual(expected);
         expect(c).not.toHaveProperty('x-sub-convert');
@@ -21,7 +21,7 @@ describe('final Clash output optimization', () => {
         expect(c.rules).toEqual(expected);
     });
 
-    it('replaces standard BanAD provider with geosite while preserving custom and application providers', () => {
+    it('preserves the exact BanAD list rather than substituting a different dataset', () => {
         const c = config(['DOMAIN,allow.example,🎯 全球直连', 'RULE-SET,BanAD,🛑 广告过滤',
             'RULE-SET,BanProgramAD,🍃 应用净化', 'RULE-SET,CustomAds,🛑 广告过滤', 'MATCH,🎯 全球直连']);
         c['rule-providers'] = {
@@ -30,28 +30,28 @@ describe('final Clash output optimization', () => {
             CustomAds: { type: 'http', url: 'https://rules.example/custom.yaml', proxy: '♻️ 自动选择' }
         };
         optimizeClashOutput(c);
-        expect(c.rules).toContain('GEOSITE,category-ads-all,🛑 广告过滤');
+        expect(c.rules).toContain('RULE-SET,BanAD,🛑 广告过滤');
         expect(c.rules).toContain('RULE-SET,BanProgramAD,🍃 应用净化');
         expect(c.rules).toContain('RULE-SET,CustomAds,🛑 广告过滤');
-        expect(c['rule-providers']).not.toHaveProperty('BanAD');
-        expect(Object.keys(c['rule-providers'])).toHaveLength(2);
+        expect(c['rule-providers']).toHaveProperty('BanAD');
+        expect(Object.keys(c['rule-providers'])).toHaveLength(3);
     });
 
-    it('compacts thousands of expanded rules without losing whitelists or exact-domain/IP exceptions', () => {
+    it('keeps every custom domain even when thousands of advertisement rules are consecutive', () => {
         const c = config(['GEOSITE,private,🎯 全球直连', 'DOMAIN,allow.example,🎯 全球直连',
             ...Array.from({ length: 2400 }, (_, i) => 'DOMAIN-SUFFIX,ad' + i + '.example,🛑 广告过滤'),
             'IP-CIDR,192.0.2.0/24,🛑 广告过滤,no-resolve',
             ...Array.from({ length: 2400 }, (_, i) => 'DOMAIN-SUFFIX,app' + i + '.example,🍃 应用净化'),
             'DOMAIN,specific.example,🍃 应用净化', 'DOMAIN-SUFFIX,custom.example,🛑 广告过滤', 'MATCH,🎯 全球直连']);
         optimizeClashOutput(c);
-        expect(c.rules.length).toBeLessThan(15);
-        expect(c.rules).toContain('GEOSITE,category-ads-all,🛑 广告过滤');
+        expect(c.rules).toContain('DOMAIN-SUFFIX,ad0.example,🛑 广告过滤');
+        expect(c.rules).toContain('DOMAIN-SUFFIX,ad2399.example,🛑 广告过滤');
+        expect(c.rules).toContain('DOMAIN-SUFFIX,app2399.example,🍃 应用净化');
         expect(c.rules).toContain('DOMAIN,allow.example,🎯 全球直连');
         expect(c.rules).toContain('DOMAIN,specific.example,🍃 应用净化');
         expect(c.rules).toContain('DOMAIN-SUFFIX,custom.example,🛑 广告过滤');
         expect(c.rules).toContain('IP-CIDR,192.0.2.0/24,🛑 广告过滤,no-resolve');
-        expect(c.rules).toContain('RULE-SET,BanProgramAD,🍃 应用净化');
-        expect(c['rule-providers'].BanProgramAD).toMatchObject({ type: 'http', proxy: '♻️ 自动选择', behavior: 'classical' });
+        expect(c.rules.some(rule => rule.startsWith('GEOSITE,'))).toBe(false);
         const before = structuredClone(c);
         optimizeClashOutput(c);
         expect(c).toEqual(before);

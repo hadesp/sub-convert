@@ -7,6 +7,8 @@ import { Confuse } from '../core/confuse';
 import { Restore } from '../core/restore';
 import { optimizeClashOutput } from '../core/restore/optimize-output';
 import type { SubscriptionSource } from '../core/parser/subscription';
+import { validateClashRules } from '../shared/rule-validation';
+import { normalizePolicyNames } from '../core/restore/group-layout';
 
 export interface SubOutputPolicy { allowColdWrite?: boolean; localIni?: string; rules?: string[]; recipient?: string }
 
@@ -35,8 +37,10 @@ export class UrlService {
 
         if (['clash', 'clashr'].includes(convertType)) {
             const originConfig = await restore.getClashConfig();
-            optimizeClashOutput(originConfig);
             if (policy?.rules?.length) originConfig.rules = [...policy.rules, ...(originConfig.rules ?? [])];
+            normalizePolicyNames(originConfig);
+            optimizeClashOutput(originConfig);
+            validateClashRules(originConfig);
             const yaml = dump(originConfig, { indent: 2, lineWidth: 200 });
             return {
                 body: policy?.recipient ? await armorYaml(yaml, policy.recipient) : yaml,

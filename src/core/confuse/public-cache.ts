@@ -3,6 +3,8 @@ import type { ClashType } from '../../types';
 const CACHE_SECONDS = 300;
 const BASE_RETENTION_SECONDS = 24 * 60 * 60;
 const CREATED_AT_HEADER = 'X-Sub-Convert-Cached-At';
+const COLD_SECONDS = 7 * 86400;
+export const COMPILER_VERSION = 'mrs-only-20261211-v1';
 
 export async function templateDigest(input: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
@@ -79,7 +81,7 @@ export async function readPublicBase(key: string): Promise<CachedPublicBase | un
     if (!entry) return;
     try {
         const base = asPublicBase(JSON.parse(entry.body));
-        if (base) return { ...base, freshUntil: entry.createdAt + CACHE_SECONDS * 1000,
+        if (base && !base.config.rules.some(rule => /(^|\()GEOSITE,/i.test(rule))) return { ...base, freshUntil: entry.createdAt + CACHE_SECONDS * 1000,
             expiresAt: entry.createdAt + BASE_RETENTION_SECONDS * 1000 };
         return undefined;
     } catch { return undefined; }
@@ -90,15 +92,17 @@ export function writePublicBase(key: string, base: PublicBase): Promise<void> {
 }
 
 function coldKey(key: string): string {
-    return 'sys:public-base:v3:' + new URL(key).pathname.split('/').at(-1);
+    return 'sys:public-base:v4:' + new URL(key).pathname.split('/').at(-1);
 }
 
 export async function readColdBase(kv: KVNamespace | undefined, key: string): Promise<(PublicBase & { hash: string }) | undefined> {
     try {
-        const value = await kv?.get<{ savedAt: number; hash: string }>(coldKey(key), 'json');
-        if (value && Number.isSafeInteger(value.savedAt) && value.savedAt > 0 && /^[a-f0-9]{64}$/.test(value.hash)) {
+        const value = await kv?.get<{ savedAt: number; hash: string; contentHash: string; compiler: string }>(coldKey(key), 'json');
+        if (value && value.compiler === COMPILER_VERSION && Number.isSafeInteger(value.savedAt)
+            && Date.now() >= value.savedAt && Date.now() - value.savedAt < COLD_SECONDS * 1000 && /^[a-f0-9]{64}$/.test(value.hash)) {
             const base = asPublicBase(value);
-            if (base && await templateDigest(base.ini) === value.hash) return { ...base, hash: value.hash };
+            if (base && !base.config.rules.some(rule => /(^|\()GEOSITE,/i.test(rule)) && await templateDigest(base.ini) === value.hash
+                && await templateDigest(JSON.stringify(base)) === value.contentHash) return { ...base, hash: value.hash };
         }
     } catch { /* A KV outage must not hide a usable Edge Cache entry. */ }
     return undefined;
@@ -107,10 +111,13 @@ export async function readColdBase(kv: KVNamespace | undefined, key: string): Pr
 export async function writeColdBase(kv: KVNamespace, key: string, base: PublicBase, hash: string): Promise<void> {
     try {
         // Serialize before yielding: restoration later attaches private providers to config.
-        const snapshot = JSON.stringify({ ...base, savedAt: Date.now(), hash });
-        const previous = await kv.get<{ hash: string }>(coldKey(key), 'json');
-        if (previous?.hash === hash) return;
-        await kv.put(coldKey(key), snapshot);
+        if (base.config.rules.some(rule => /(^|\()GEOSITE,/i.test(rule))) return;
+        const captured = structuredClone(base);
+        const contentHash = await templateDigest(JSON.stringify(captured));
+        const previous = await kv.get<{ contentHash: string; savedAt: number }>(coldKey(key), 'json');
+        if (previous?.contentHash === contentHash && Date.now() - previous.savedAt < 86400_000) return;
+        const snapshot = JSON.stringify({ ...captured, savedAt: Date.now(), hash, contentHash, compiler: COMPILER_VERSION });
+        await kv.put(coldKey(key), snapshot, { expirationTtl: COLD_SECONDS });
     } catch { /* Edge Cache already has the validated base. */ }
 }
 
@@ -118,7 +125,7 @@ export async function writeColdBase(kv: KVNamespace, key: string, base: PublicBa
 export async function cachedPrivateOutput(origin: string, signature: string, produce: () => Promise<Response>) {
     const cache = edgeCache();
     if (!cache) return produce();
-    const key = await publicCacheKey(origin, 'private-output-v1', signature);
+    const key = await publicCacheKey(origin, 'private-output-mrs-v2', signature);
     const cached = await cache.match(key).catch(() => undefined);
     if (cached) {
         const headers = new Headers(cached.headers);

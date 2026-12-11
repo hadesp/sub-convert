@@ -1,6 +1,8 @@
 import { HTTPException } from 'hono/http-exception';
 import type { ClashType } from '../types';
 import { sourceUrl } from '../shared/sourceUrl';
+import { validateRule, validateClashRules } from '../shared/rule-validation';
+import { enforceMrsRules } from '../core/restore/mrs-output';
 
 export const customIniKey = 'sys:custom_ini';
 export const customRulesKey = 'sys:custom_rules';
@@ -15,7 +17,7 @@ export function parsePatch(input: unknown): string[] {
         || /[\r\n\0]/.test(rule) || /AGE-SECRET-KEY-1/i.test(rule) || !/^[A-Z][A-Z0-9-]+,.+/i.test(rule.trim()))) {
         throw new HTTPException(400, { message: '规则补丁最多 200 行，每行需为合法的分流规则。' });
     }
-    return input.map(rule => rule.trim());
+    return input.map(rule => { const value = rule.trim(); validateRule(value); return value; });
 }
 
 export function compileLocalIni(ini: string): ClashType {
@@ -55,16 +57,16 @@ export function compileLocalIni(ini: string): ClashType {
                 const intervalSuffix = /,(\d+)$/.exec(source);
                 const withoutInterval = intervalSuffix ? source.slice(0, intervalSuffix.index) : source;
                 const mrs = URL.parse(withoutInterval)?.pathname.toLowerCase().endsWith('.mrs');
-                const url = sourceUrl(mrs ? withoutInterval : source).href;
+                const url = sourceUrl(withoutInterval).href;
                 let id = ruleIds.get(url);
                 if (!id) {
                     id = 'ini-rule-' + (ruleIds.size + 1);
                     ruleIds.set(url, id);
                     const path = new URL(url).pathname.toLowerCase();
                     providers[id] = {
-                        type: 'http', behavior: mrs ? 'domain' : path.endsWith('.list') ? 'classical' : /^clash-domain:/i.test(value) ? 'domain' : /^clash-ipcidr:/i.test(value) ? 'ipcidr' : 'classical',
+                        type: 'http', behavior: /^clash-ipcidr:/i.test(value) || (mrs && /\/geoip\//.test(path)) ? 'ipcidr' : /^clash-domain:/i.test(value) || mrs ? 'domain' : 'classical',
                         format: mrs ? 'mrs' : /\.ya?ml$/.test(path) ? 'yaml' : 'text',
-                        url, interval: mrs && intervalSuffix ? Number(intervalSuffix[1]) : 86400,
+                        url, interval: intervalSuffix ? Number(intervalSuffix[1]) : 86400,
                         path: './ruleset/' + id + (mrs ? '.mrs' : /\.ya?ml$/.test(path) ? '.yaml' : '.list')
                     };
                 }
@@ -73,5 +75,6 @@ export function compileLocalIni(ini: string): ClashType {
         }
     }
     if (!groups.length || !final) throw fail();
-    return { proxies: [], 'proxy-groups': groups, rules: [...rules, final], ...(ruleIds.size ? { 'rule-providers': providers } : {}) };
+    const config = { proxies: [], 'proxy-groups': groups, rules: [...rules, final], ...(ruleIds.size ? { 'rule-providers': providers } : {}) } as ClashType;
+    enforceMrsRules(config); validateClashRules(config); return config;
 }

@@ -6,6 +6,7 @@ import { fetchSubscriptionResponse, SubscriptionDownloadError } from '../core/pa
 import { randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
 import { parseUserinfo, remainingFromNodeNames, summarizeUserinfo, userinfoFromNodeNames } from '../shared/subscriptionUserinfo';
 import { providerNodes, usableProviderNodeCount } from './provider-nodes';
+import type { AtomicNamespace } from '../storage/state-store';
 
 const maximumBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -117,6 +118,10 @@ export async function saveHostedSubscription(kv: KVNamespace, name: string, body
         ...(subKey ? { subKey } : {}), bytes, updatedAt, fetchedAt: updatedAt, fetchedBy
     };
     if (encoder.encode(JSON.stringify(metadata)).byteLength >= 1024) throw new HTTPException(400, { message: '订阅元数据过长。' });
+    const atomic = kv as Partial<AtomicNamespace>;
+    if ((requestedSubKey === undefined || requestedSubKey === '') && atomic.putPreservingCredential) {
+        return await atomic.putPreservingCredential('sub:' + name, body, { metadata }) as SubscriptionMetadata;
+    }
     await kv.put('sub:' + name, body, { metadata });
     return metadata;
 }

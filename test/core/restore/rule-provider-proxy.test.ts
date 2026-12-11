@@ -76,12 +76,12 @@ describe('HTTP rule provider download proxy defaults', () => {
         const proxy = '♻️ 自动选择';
         expect(config['rule-providers']).toEqual({
             private: { type: 'http', behavior: 'domain', format: 'mrs', path: './providers/123_domain.mrs', url: source + 'private.mrs', interval: 86400, proxy },
-            'category-ads-all': { type: 'http', behavior: 'domain', format: 'mrs', path: './providers/category-ads-all_domain.mrs', url: source + 'category-ads-all.mrs', interval: 86400, proxy },
+            BanAD: { type: 'http', behavior: 'classical', url: 'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Providers/BanAD.yaml', proxy },
             ai: { ...ai, proxy }
         });
         expect(config.rules).toEqual(['RULE-SET,private,🎯 全球直连', 'GEOIP,private,🎯 全球直连,no-resolve',
-            'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连', 'RULE-SET,category-ads-all,🛑 广告过滤',
-            'RULE-SET,private,♻️ 自动选择', 'RULE-SET,ai,♻️ 自动选择', 'MATCH,🎯 全球直连']);
+            'RULE-SET,BanAD,🛑 广告过滤', 'RULE-SET,private,♻️ 自动选择', 'RULE-SET,ai,♻️ 自动选择',
+            'DOMAIN-SUFFIX,edu.cn,🎯 全球直连', 'DOMAIN-SUFFIX,cn,🎯 全球直连', 'MATCH,🎯 全球直连']);
     });
 
     it.each([7, 2])('applies defaults through /sub while preserving %i direct subscription providers', async count => {

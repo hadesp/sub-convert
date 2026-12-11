@@ -7,6 +7,7 @@ import { parseUserinfo, remainingFromNodeNames, userinfoFromNodeNames } from '..
 import { readAlertConfig, sendAlertEmail, sendAlertWebhook, type AlertConfig } from './subscription-alerts';
 import { listProfiles, slotStatusKey, statusPrefix, type ProfileSlot } from './subscription-profiles';
 import { libraryMetrics, libraryPrefix, librarySource, PoolRefreshError, readFetchAttempt, readStatusMap, refreshLibraryItem, type StatusMap } from './subscription-library';
+import type { AtomicNamespace } from '../storage/state-store';
 
 type Health = 'HEALTHY' | 'WARNING' | 'INVALID';
 type AlertState = Exclude<Health, 'HEALTHY'>;
@@ -76,15 +77,16 @@ export function healthForPool(metadata: SubscriptionMetadata | null, attempt: Aw
     return { ...metrics, state, localOnly: !!local, reasons: [...errors, ...warnings] };
 }
 
-async function probePool(kv: KVNamespace, name: string, config: AlertConfig, now: number, refresh: boolean, standalone = false) {
+async function probePool(kv: KVNamespace, name: string, config: AlertConfig, now: number, refresh: boolean, automatic = false) {
     const source = await librarySource(kv, name);
     let attempt = await readFetchAttempt(kv, name, source);
     let metadata: SubscriptionMetadata | null;
     let requested = false;
-    if (source.mode === 'remote' && refresh && !source.localOnly && attempt?.state !== 'LOCAL_REQUIRED') {
-        const previous = standalone ? (await readStoredSubscription(kv, name)).metadata : null;
+    const coolingDown = automatic && attempt?.state === 'LOCAL_REQUIRED' && now - Date.parse(attempt.checkedAt) < day;
+    if (source.mode === 'remote' && refresh && !source.localOnly && !coolingDown) {
+        const previous = automatic ? (await readStoredSubscription(kv, name)).metadata : null;
         const last = Math.max(Date.parse(previous?.fetchedAt ?? previous?.updatedAt ?? '') || 0, Date.parse(attempt?.checkedAt ?? '') || 0);
-        if (!standalone || (source.autoRefresh && now - last >= source.intervalSeconds * 1000)) {
+        if (!automatic || (source.autoRefresh && now - last >= source.intervalSeconds * 1000)) {
             requested = true;
             try {
                 metadata = await refreshLibraryItem(kv, name, source);
@@ -149,7 +151,14 @@ export async function readStatusDashboard(kv: KVNamespace, live?: ReadonlyMap<st
     })) };
 }
 
-export async function runSubscriptionChecks(env: AppEnv, options: { now?: number; profileId?: string; slotId?: string; auto?: Run | null } = {}) {
+type CheckOptions = { now?: number; profileId?: string; slotId?: string; auto?: Run | null };
+export async function runSubscriptionChecks(env: AppEnv, options: CheckOptions = {}) {
+    const atomic = env.SUB_KV as Partial<AtomicNamespace> | undefined, token = crypto.randomUUID();
+    if (atomic?.acquireLease && !await atomic.acquireLease('inspection', token)) throw new HTTPException(409, { message: '巡检正在运行，请稍后重试。' });
+    try { return await executeSubscriptionChecks(env, options); }
+    finally { await atomic?.releaseLease?.('inspection', token).catch(() => {}); }
+}
+async function executeSubscriptionChecks(env: AppEnv, options: CheckOptions = {}) {
     const kv = env.SUB_KV;
     if (!kv) throw new HTTPException(503, { message: '订阅巡检未配置。' });
     const automatic = Object.hasOwn(options, 'auto');
@@ -168,7 +177,7 @@ export async function runSubscriptionChecks(env: AppEnv, options: { now?: number
     const results = new Map<string, Probe>();
     for (let index = 0; index < ordered.length; index += concurrency) {
         const batch = ordered.slice(index, index + concurrency);
-        const checked = await Promise.all(batch.map((name, position) => probePool(kv, name, config, now, position < remaining)));
+        const checked = await Promise.all(batch.map((name, position) => probePool(kv, name, config, now, position < remaining, automatic)));
         if (remaining > 0) nextCursor = (start + index + Math.min(remaining, batch.length)) % ordered.length;
         checked.forEach(({ probe, requested }, position) => {
             results.set(batch[position], probe);

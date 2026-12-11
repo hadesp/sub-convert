@@ -8,7 +8,7 @@ import { profileProvider, profileSources } from '../services/profile-providers';
 import { keyMatches, readConvertAuth } from '../services/desk-security';
 import { customRulesKey, readHostedTemplate } from '../services/desk-templates';
 import { auditSuccess } from '../services/desk-audit';
-import { getMasterKey, headerKey, matchesKey, privateKvHeaders } from '../shared/kvAuth';
+import { matchesKey, privateKvHeaders } from '../shared/kvAuth';
 import { cachedPrivateOutput } from '../core/confuse/public-cache';
 import { emptySite404 } from '../shared/notFound';
 
@@ -17,10 +17,7 @@ export const subRoute = new Hono<AppBindings>();
 subRoute.get('/sub', async c => {
     const config = await readConvertAuth(c.env.SUB_KV);
     const dedicated = config.enabled && config.headerAuthEnabled;
-    const authorized = dedicated
-        ? keyMatches(c.req.raw.headers, config.authHeaderName, config.profileKey)
-        : matchesKey(headerKey(c.req.raw.headers), await getMasterKey(c.env));
-    if (!authorized) return emptySite404(c);
+    if (dedicated && !keyMatches(c.req.raw.headers, config.authHeaderName, config.profileKey)) return emptySite404(c);
     privateKvHeaders(c);
     let request = c.req.raw;
     if (dedicated && /^user-agent$/i.test(config.authHeaderName)) {
@@ -30,13 +27,13 @@ subRoute.get('/sub', async c => {
     }
     const recipient = config.enabled && config.ageEnabled ? config.agePublicKey : undefined;
     const produce = () => new UrlController(new UrlService(c.get('repo'))).toSub(c, request, undefined, {
-        allowColdWrite: true, recipient
+        allowColdWrite: dedicated, recipient
     });
     const url = new URL(request.url);
     const result = recipient && url.searchParams.get('refresh') !== '1'
         ? await cachedPrivateOutput(url.origin, JSON.stringify(['online', url.search, recipient, request.headers.get('User-Agent')]), produce)
         : await produce();
-    if (result.status === 200) auditSuccess(c, '/sub');
+    if (result.status === 200 && dedicated) auditSuccess(c, '/sub');
     return result;
 });
 

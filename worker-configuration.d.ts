@@ -15,6 +15,9 @@ interface Env {
     SHORT_URL_KEY?: string;
     ADMIN_KEY?: string;
     SUB_KV?: KVNamespace;
+    STATE_STORE?: DurableObjectNamespace;
+    REQUEST_RATE?: import('./src/bindings').AppEnv['REQUEST_RATE'];
+    LOGIN_RATE?: import('./src/bindings').AppEnv['LOGIN_RATE'];
     ALERT_WEBHOOK_URL?: string;
     EMAIL?: import('./src/bindings').AppEnv['EMAIL'];
 }

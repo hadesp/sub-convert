@@ -12,6 +12,7 @@ import { healthForPool } from '../services/subscription-status';
 import { listProfiles } from '../services/subscription-profiles';
 import { deskApiRoute } from './desk-api.route';
 import { deskConfigRoute } from './desk-config.route';
+import type { AtomicNamespace } from '../storage/state-store';
 
 export const kvRoute = new Hono<AppBindings>();
 kvRoute.route('/desk', deskApiRoute);
@@ -209,7 +210,9 @@ kvRoute.post('/desk/sub/:name/password', async c => {
     const stored = await readStoredSubscription(kv, name);
     if (stored.value === null) throw new HTTPException(404, { message: '尚未固化这个订阅。' });
     const metadata = stored.metadata ?? { ...subscriptionDetails(stored.value), bytes: encoder.encode(stored.value).byteLength, updatedAt: new Date().toISOString() };
-    await kv.put('sub:' + name, stored.value, { metadata: { ...metadata, subKey } });
+    const atomic = kv as Partial<AtomicNamespace>;
+    if (atomic.updateCredential) await atomic.updateCredential('sub:' + name, subKey);
+    else await kv.put('sub:' + name, stored.value, { metadata: { ...metadata, subKey } });
     return c.json({ name, subKey, accessKey: subKey });
 });
 

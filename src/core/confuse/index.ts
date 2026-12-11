@@ -10,6 +10,7 @@ import { ClashClient } from './client/clash';
 import { SingboxClient } from './client/singbox';
 import { V2RayClient } from './client/v2ray';
 import { publicCacheKey, readPublicCache, writePublicCache, readPublicBase, writePublicBase, readColdBase, writeColdBase, templateDigest, type CachedPublicBase } from './public-cache';
+import { enforceMrsRules } from '../restore/mrs-output';
 
 type CacheStatus = 'HIT' | 'MISS' | 'STALE' | 'KV-FALLBACK' | 'BYPASS';
 
@@ -59,7 +60,13 @@ export function completePublicBase(ini: string, config: ClashType): boolean {
         }
         const fields = rule.trim().split(',');
         fields.splice(fields.at(-1) === 'no-resolve' ? fields.length - 1 : fields.length, 0, target);
-        const index = config.rules.indexOf(fields.join(','), cursor);
+        let expected = fields.join(',');
+        if (fields[0] === 'GEOSITE') {
+            const url = 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/' + fields[1].toLowerCase() + '.mrs';
+            const provider = Object.keys(config['rule-providers'] ?? {}).find(name => config['rule-providers'][name].url === url);
+            if (provider) expected = ['RULE-SET', provider, ...fields.slice(2)].join(',');
+        }
+        const index = config.rules.indexOf(expected, cursor);
         if (index < 0) return false;
         cursor = index + 1;
     }
@@ -119,6 +126,7 @@ export class Confuse {
         // whitespace only when another URI follows, after the outer query decode.
         const vps = sources?.map(source => source.url) ?? vpsUrl!.split(/[|\r\n]+|[^\S\r\n]+(?=[a-z][a-z\d+.-]*:\/\/)/i)
             .map(input => input.trim()).filter(Boolean);
+        if (vps.length > 32) throw new HTTPException(400, { message: '一次最多转换 32 个订阅或节点来源。' });
         this.parser = new Parser(vps, [], protocol, exclude, searchParams.get('include'), ['clash', 'clashr'].includes(searchParams.get('target') ?? ''));
         this.parser.providerUserAgent = request.headers.get('User-Agent');
 
@@ -261,6 +269,7 @@ export class Confuse {
         let config: ClashType;
         try {
             config = await this.clashClient.getConfig(this.urls);
+            enforceMrsRules(config);
         } catch (error) {
             const fallback = await this.useFallback();
             if (fallback) return fallback;

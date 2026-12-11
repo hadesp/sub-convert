@@ -4,6 +4,7 @@ import { matchesKey, randomSubscriptionKey, validatePassword } from '../shared/k
 import { sourceUrl } from '../shared/sourceUrl';
 import { summarizeUserinfo } from '../shared/subscriptionUserinfo';
 import { fetchSubscription, readStoredSubscription, saveHostedSubscription, subscriptionName, UpstreamSubscriptionError, type SubscriptionMetadata } from './hosted-subscriptions';
+import type { AtomicNamespace } from '../storage/state-store';
 
 export const libraryPrefix = 'sys:sub-source:';
 export const statusMapKey = 'sys:sub_status_map';
@@ -51,9 +52,11 @@ export function libraryMetrics(metadata?: SubscriptionMetadata | null, attempt?:
 
 export async function refreshLibraryItem(kv: KVNamespace, name: string, source: LibrarySource, redirectLimit = 1, subKey?: unknown) {
     if (source.mode !== 'remote') throw new HTTPException(400, { message: '手动节点池可粘贴或上报新的节点内容。' });
-    if (source.localOnly || (await readFetchAttempt(kv, name, source))?.state === 'LOCAL_REQUIRED') {
+    if (source.localOnly) {
         throw new HTTPException(409, { message: '该节点池仅本地同步，请粘贴或从本地上报。' });
     }
+    const atomic = kv as Partial<AtomicNamespace>, token = crypto.randomUUID();
+    if (atomic.acquireLease && !await atomic.acquireLease('pool:' + name, token)) throw new HTTPException(409, { message: '该节点池正在抓取，请稍后重试。' });
     try {
         const { body, userinfo } = await fetchSubscription(source.url, 10_000, redirectLimit);
         return await saveHostedSubscription(kv, name, body, userinfo, subKey, 'worker');
@@ -61,11 +64,13 @@ export async function refreshLibraryItem(kv: KVNamespace, name: string, source: 
         const httpStatus = error instanceof UpstreamSubscriptionError ? error.httpStatus : null;
         const checkedAt = new Date().toISOString();
         const local = httpStatus === 403;
-        const reason = local ? '上游返回 403，后续仅本地同步。' : error instanceof HTTPException ? error.message : '抓取失败。';
+        const reason = local ? '上游返回 403，自动抓取暂缓 24 小时；可手动重试或本地同步。' : error instanceof HTTPException ? error.message : '抓取失败。';
         const attempt: FetchAttempt = { checkedAt, source: await templateDigest(source.url),
             state: local ? 'LOCAL_REQUIRED' : 'FAILED', httpStatus, reason };
         await kv.put(attemptPrefix + name, JSON.stringify(attempt));
         throw new PoolRefreshError(attempt, error);
+    } finally {
+        await atomic.releaseLease?.('pool:' + name, token).catch(() => {});
     }
 }
 
@@ -101,7 +106,9 @@ export async function saveLibraryItem(kv: KVNamespace, name: string, input: Reco
         const subKey = validatePassword(input.subKey);
         if (/AGE-SECRET-KEY-1/i.test(subKey)) throw new HTTPException(400, { message: '请勿上传 Age 私钥。' });
         metadata = { ...previous.metadata, subKey };
-        await kv.put('sub:' + name, previous.value, { metadata });
+        const atomic = kv as Partial<AtomicNamespace>;
+        if (atomic.updateCredential) await atomic.updateCredential('sub:' + name, subKey);
+        else await kv.put('sub:' + name, previous.value, { metadata });
     }
     if (JSON.stringify(oldSource) !== JSON.stringify(source)) await kv.put(libraryPrefix + name, JSON.stringify(source));
     if (willFetch) {

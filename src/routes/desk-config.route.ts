@@ -10,6 +10,8 @@ import { convertAuthKey, parseConvertAuth, readConvertAuth } from '../services/d
 import { compileLocalIni, customIniKey, customRulesKey, parsePatch, readHostedTemplate } from '../services/desk-templates';
 import { authorizeAdmin } from '../shared/kvAuth';
 import { downloadSubscription } from '../core/parser/subscription';
+import { validateRule } from '../shared/rule-validation';
+import { normalizePolicyNames } from '../core/restore/group-layout';
 
 export const deskConfigRoute = new Hono<AppBindings>();
 async function json(c: Context<AppBindings>) {
@@ -39,8 +41,21 @@ deskConfigRoute.get('/custom-rules', async c => {
 deskConfigRoute.put('/custom-rules', async c => {
     const { kv } = await authorizeAdmin(c);
     const rules = parsePatch((await json(c)).rules);
-    await kv.put(customRulesKey, JSON.stringify(rules));
-    return c.json({ rules });
+    const hosted = await readHostedTemplate(kv);
+    let ini = hosted.ini;
+    if (!hosted.enabled) {
+        try { ini = await downloadSubscription(DEFAULT_CONFIG.REMOTE_CONFIG); }
+        catch { throw new HTTPException(503, { message: '暂时无法读取当前模板校验策略组，请稍后重试。' }); }
+    }
+    const config = compileLocalIni(ini);
+    normalizePolicyNames(config);
+    const normalized = { proxies: [], 'proxy-groups': [], rules: [...rules] } as ReturnType<typeof compileLocalIni>;
+    normalizePolicyNames(normalized);
+    const targets = new Set(['DIRECT','REJECT','REJECT-DROP','PASS','COMPATIBLE','GLOBAL',
+        '⚖️ 负载均衡','🔯 故障转移','⚖️ 低倍均衡','🛟 灾备节点', ...config['proxy-groups'].map(group => group.name)]);
+    for (const rule of normalized.rules) validateRule(rule, targets);
+    await kv.put(customRulesKey, JSON.stringify(normalized.rules));
+    return c.json({ rules: normalized.rules });
 });
 deskConfigRoute.get('/custom-ini', async c => {
     const { kv } = await authorizeAdmin(c);

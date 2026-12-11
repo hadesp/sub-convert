@@ -8,6 +8,7 @@ import { repoMiddleware } from './middleware/repo';
 import { registerRoutes } from './routes';
 import { aiRuleResponse } from './core/ai-rules';
 import { emptySite404 } from './shared/notFound';
+import { requestBudget } from './middleware/request-budget';
 
 export interface CreateAppOptions {
     repo: IUrlRepository | null;
@@ -21,6 +22,7 @@ export function createApp(options: CreateAppOptions): Hono<AppBindings> {
     const app = new Hono<AppBindings>();
 
     app.use('*', loggerMiddleware());
+    app.use('*', requestBudget);
     app.use('*', corsMiddleware());
     app.use('*', repoMiddleware(options.repo));
 

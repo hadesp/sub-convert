@@ -37,6 +37,12 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function fixture() {
     const records = new Map<string, { value: string; metadata?: unknown; expirationTtl?: number }>();
     const kv = {
+        atomicRestore: vi.fn(async (entries: any[], remove: string[]) => {
+            const next = new Map(records);
+            for (const entry of entries) next.set(entry.key, { value: entry.value, metadata: entry.metadata });
+            for (const key of remove) next.delete(key);
+            records.clear(); for (const [key, value] of next) records.set(key, value);
+        }),
         get: vi.fn(async (name: string, type?: string) => {
             const value = records.get(name)?.value;
             return value === undefined ? null : type === 'json' ? JSON.parse(value) : value;
@@ -229,7 +235,7 @@ describe('profile sanitation and independent client gates', () => {
 });
 
 describe('public settings, audit and quota protections', () => {
-    it('requires a configured credential for conversion and supports the dedicated key and Age settings', async () => {
+    it('honors the conversion gate switch independently of Age settings', async () => {
         const { call, admin, kv, pending } = fixture();
         const path = '/sub?' + new URLSearchParams({ target: 'clash', url: upstream });
         const identity = await generateIdentity();
@@ -238,13 +244,13 @@ describe('public settings, audit and quota protections', () => {
         expect((await admin('/convert-auth', 'PUT', update)).status).toBe(200);
         await admin('/custom-rules', 'PUT', { rules: ['DOMAIN,override.example,DIRECT'] });
         kv.put.mockClear();
-        expect((await call(path)).status).toBe(404);
+        expect((await call(path)).status).toBe(200);
         const plain = await parseYaml(await call(path, 'GET', undefined, keyHeader));
         expect(Object.keys(plain['proxy-providers'])).toEqual(['订阅 1']);
         expect(plain['proxy-providers']['订阅 1'].url).toBe(upstream);
         expect(JSON.stringify(plain)).not.toContain('override.example');
         expect((await call('/version')).status).toBe(302);
-        expect(kv.put).toHaveBeenCalled();
+        expect(kv.put).not.toHaveBeenCalled();
         await admin('/convert-auth', 'PUT', { ...update, enabled: true });
         expect((await call(path)).status).toBe(404);
         expect((await call('/version')).status).toBe(404);
@@ -283,6 +289,12 @@ describe('public settings, audit and quota protections', () => {
 });
 
 describe('local templates, library, backup', () => {
+    it('rejects a patch pointing to a nonexistent policy at save time', async () => {
+        const { admin, records } = fixture();
+        const response = await admin('/custom-rules', 'PUT', { rules: ['DOMAIN,example.com,MissingGroup'] });
+        expect(response.status).toBe(400);
+        expect(records.has(customRulesKey)).toBe(false);
+    });
     it('places rules after optimization and compiles .list as a classical text provider', async () => {
         const { admin, call } = fixture();
         expect(compileLocalIni(ini)['rule-providers']['ini-rule-1']).toMatchObject({ type: 'http', behavior: 'classical', format: 'text' });

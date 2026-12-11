@@ -8,9 +8,10 @@ import { libraryPrefix, parseLibrarySource } from './subscription-library';
 import { inspectionConfigKey, parseInspection } from './subscription-status';
 import { providerNodes, usableProviderNodeCount } from './provider-nodes';
 import { parseUserinfo, remainingFromNodeNames, summarizeUserinfo } from '../shared/subscriptionUserinfo';
+import type { AtomicNamespace } from '../storage/state-store';
 
 const systemKeys = new Set([convertAuthKey, customIniKey, customRulesKey, 'sys:alert_config', inspectionConfigKey]);
-const prefixes = ['sub:', 'subscription:', profilePrefix, keyPrefix, libraryPrefix];
+const prefixes = ['sub:', 'subscription:', profilePrefix, keyPrefix, libraryPrefix, 'sys:sub-sync:'];
 const utf8 = new TextEncoder();
 const limit = 8 * 1024 * 1024;
 type RecordEntry = { key: string; value: string; metadata?: SubscriptionMetadata };
@@ -29,6 +30,14 @@ const invalid = () => new HTTPException(400, { message: '备份不完整或格�
 const sizeError = () => new HTTPException(413, { message: '备份超过 8 MiB。' });
 
 export async function createBackup(kv: KVNamespace) {
+    const atomic = kv as Partial<AtomicNamespace>;
+    if (atomic.snapshot) {
+        const entries = await atomic.snapshot(prefixes, [...systemKeys]);
+        const present = new Set(entries.map(entry => entry.key));
+        if (entries.some(({ key }) => key.startsWith(profilePrefix) && !present.has(keyPrefix + key.slice(profilePrefix.length))
+            || key.startsWith(keyPrefix) && !present.has(profilePrefix + key.slice(keyPrefix.length)))) throw invalid();
+        return JSON.stringify({ format: 'site-blog-hub-v1', entries });
+    }
     const groups = await Promise.all(prefixes.map(prefix => allKeys(kv, prefix)));
     const keys = [...groups.flat(), ...systemKeys];
     const entries: RecordEntry[] = [];
@@ -40,6 +49,7 @@ export async function createBackup(kv: KVNamespace) {
         bytes += utf8.encode(JSON.stringify(entry)).length + 1;
         if (bytes > limit) throw sizeError();
         entries.push(entry);
+        if (entries.length > 500) throw sizeError();
     }
     const present = new Set(entries.map(entry => entry.key));
     if (entries.some(({ key }) => key.startsWith(profilePrefix) && !present.has(keyPrefix + key.slice(profilePrefix.length))
@@ -54,6 +64,11 @@ function parseEntry(raw: unknown, master?: string, fallback?: string): RecordEnt
     const prefix = prefixes.find(prefix => key.startsWith(prefix));
     if ((!prefix && !systemKeys.has(key)) || /AGE-SECRET-KEY-1/i.test(value)) throw invalid();
     const id = prefix ? key.slice(prefix.length) : '';
+    if (prefix === 'sys:sub-sync:') {
+        subscriptionName(id);
+        if (!/^[a-f0-9]{64}$/.test(value)) throw invalid();
+        return { key, value };
+    }
     if (prefix === 'sub:' || prefix === 'subscription:') {
         subscriptionName(id);
         const details = subscriptionDetails(value);
@@ -122,13 +137,20 @@ export async function restoreBackup(kv: KVNamespace, body: string, master?: stri
             || key.startsWith(keyPrefix) && !entries.has(profilePrefix + key.slice(keyPrefix.length))) throw invalid();
     }
     const oldKeys = payload.mode === 'replace' ? (await Promise.all(prefixes.map(prefix => allKeys(kv, prefix)))).flat().concat([...systemKeys]) : [];
-    // Validate the entire backup before mutation. Key material is written before profiles.
-    const ordered = [...entries.values()].sort((a, b) => Number(b.key.startsWith(keyPrefix)) - Number(a.key.startsWith(keyPrefix)));
-    for (let index = 0; index < ordered.length; index += 6) {
-        await Promise.all(ordered.slice(index, index + 6).map(entry => kv.put(entry.key, entry.value, { metadata: entry.metadata })));
+    const derivedPrefixes = ['sys:sub-slot-status:', 'sub-status:', 'sys:sub-inspection-run:', 'sys:sub-attempt:', 'sys:public-base:'];
+    const derivedKeys = (await Promise.all(derivedPrefixes.map(prefix => allKeys(kv, prefix)))).flat();
+    // Reject dangling pool references before any data becomes visible.
+    for (const entry of entries.values()) if (entry.key.startsWith(profilePrefix)) {
+        const profile = JSON.parse(entry.value);
+        for (const slot of profile.slots) if (slot.mode === 'once') {
+            const key = 'sub:' + slot.storedName, legacy = 'subscription:' + slot.storedName;
+            if (!entries.has(key) && !entries.has(legacy) && (payload.mode === 'replace' || (await kv.get(key) === null && await kv.get(legacy) === null))) throw invalid();
+        }
     }
-    for (let index = 0; index < oldKeys.length; index += 6) {
-        await Promise.all(oldKeys.slice(index, index + 6).filter(key => !entries.has(key)).map(key => kv.delete(key)));
+    const atomic = kv as Partial<AtomicNamespace>;
+    if (atomic.atomicRestore) {
+        await atomic.atomicRestore([...entries.values()], [...new Set([...oldKeys, ...derivedKeys])].filter(key => !entries.has(key)));
+        return { restored: entries.size };
     }
-    return { restored: entries.size };
+    throw new HTTPException(503, { message: '当前存储不支持事务恢复，请先启用云端状态存储。' });
 }

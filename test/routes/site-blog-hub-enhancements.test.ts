@@ -201,6 +201,7 @@ describe('public template cache and subscription URL checks', () => {
             expect(response.headers.get('X-Template-Cache')).toBe(status);
             expect(response.headers.get('X-Template-Hash')).toBe((await templateDigest(ini)).slice(0, 8));
         };
+        records.set('sys:convert_auth', { value: JSON.stringify({ enabled: true, headerAuthEnabled: true, authHeaderName: 'X-Key', profileKey: activeMaster }) });
         expect((await convert('', {})).status).toBe(404);
         expect((await convert('&refresh=1', { 'X-Key': fallback })).status).toBe(404);
         expect((await convert('&refresh=1&key=' + activeMaster, {})).status).toBe(404);
@@ -312,7 +313,7 @@ describe('subscription health dashboard, cron and alerts', () => {
         expect((await desk(emailEnv, '/alerts', 'PUT', { ...defaults, enabled: true, senderEmail: 'alert@example.net' })).status).toBe(400);
         expect((await desk(emailEnv, '/alerts', 'PUT', { ...defaults, enabled: true })).status).toBe(200);
         const slots = [pool('primary', 'alert'), pool('secondary', 'alert')];
-        records.set('sys:sub-source:alert', { value: JSON.stringify({ mode: 'remote', url: 'https://alert.example/sub', autoRefresh: false, intervalSeconds: 21600 }) });
+        records.set('sys:sub-source:alert', { value: JSON.stringify({ mode: 'remote', url: 'https://alert.example/sub', autoRefresh: true, intervalSeconds: 21600 }) });
         slots[0].name = '机场 https://secret.example/?token=homepage-secret <tag>';
         await desk(emailEnv, '/profiles', 'POST', { id: 'notify', name: 'Monitor', slots });
         let used = 95;

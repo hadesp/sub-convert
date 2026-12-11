@@ -9,9 +9,15 @@ export function logPath(request: Request): string {
         .replace(/^(\/(?:desk\/(?:api\/)?(?:sub|profiles)|kv\/sub|assets|tv\/(?:file|raw))\/)[^/]+/, '$1[id]');
 }
 
+const recent = new Map<string, number>();
 export function loggerMiddleware(): MiddlewareHandler<AppBindings> {
     return async (c, next) => {
         await next();
-        if (c.res.status >= 400) console.warn(c.req.method, logPath(c.req.raw), c.res.status);
+        if (c.res.status >= 400) {
+            const path = logPath(c.req.raw), key = c.req.method + path + c.res.status, now = Date.now();
+            if (now - (recent.get(key) ?? 0) < 60_000) return;
+            if (recent.size >= 128) recent.delete(recent.keys().next().value!);
+            recent.set(key, now); console.warn(c.req.method, path, c.res.status);
+        }
     };
 }
