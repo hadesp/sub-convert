@@ -4,7 +4,7 @@ import { publicCacheKey, templateDigest } from '../core/confuse/public-cache';
 import { matchesKey } from '../shared/kvAuth';
 import { armorYaml } from '../shared/age';
 import { readStoredSubscription, subscriptionName } from './hosted-subscriptions';
-import { profilePrefix, readProfile, readProfileKey, type ProfileSlot, type SubscriptionProfile } from './subscription-profiles';
+import { profilePrefix, readProfile, readProfileWithKey, type ProfileSlot, type SubscriptionProfile } from './subscription-profiles';
 import { sanitizeProviderNodes, slotLetters } from './provider-nodes';
 import { keyMatches } from './desk-security';
 
@@ -39,7 +39,7 @@ const inflight = new Map<string, Promise<{ body: string; type: string }>>();
 const tokenDigest = (profileKey: string, token: string) => templateDigest(JSON.stringify([profileKey, token]));
 
 export async function migrateProfileSlots(kv: KVNamespace, id: string, input: unknown) {
-    const [profile, key] = await Promise.all([readProfile(kv, id), readProfileKey(kv, id)]);
+    const [profile, key] = await readProfileWithKey(kv, id);
     if (!profile || !key) throw new HTTPException(404, { message: '档案或密钥不存在。' });
     if (!Array.isArray(input) || input.length !== profile.slots.length) {
         throw new HTTPException(400, { message: '请为每个槽位提供订阅库关联。' });

@@ -1,9 +1,10 @@
 import { HTTPException } from 'hono/http-exception';
 import { COMPILER_VERSION, templateDigest } from '../core/confuse/public-cache';
 
-interface RecordInfo { chunks: number; metadata: any; expiration?: number; encoding?: 'base64' }
+interface RecordInfo { chunks: number; metadata: any; expiration?: number; encoding?: 'base64'; contentHash?: string }
 interface Entry { key: string; value: string; metadata?: any; expiration?: number; encoding?: 'base64' }
 export interface AtomicNamespace extends KVNamespace {
+    readMany(keys: string[]): Promise<{value: string | null; metadata: any; encoding?: string}[]>;
     snapshot(prefixes: string[], keys: string[]): Promise<Entry[]>;
     atomicRestore(entries: Entry[], remove: string[]): Promise<void>;
     putPreservingCredential(key: string, value: string, options: any): Promise<any>;
@@ -23,6 +24,7 @@ function encodeBytes(buffer: ArrayBuffer | ArrayBufferView) {
 function outputValue(value: string | null, encoding?: string, type?: any) {
     if (value === null) return null;
     const mode = typeof type === 'string' ? type : type?.type;
+    if (encoding !== 'base64' && mode !== 'stream' && mode !== 'arrayBuffer') return mode === 'json' ? JSON.parse(value) : value;
     const bytes = encoding === 'base64' ? Uint8Array.from(atob(value),char=>char.charCodeAt(0)) : new TextEncoder().encode(value);
     if (mode === 'stream') return new Response(bytes).body;
     if (mode === 'arrayBuffer') return bytes.buffer;
@@ -95,14 +97,23 @@ export class StateStore {
         for (let i = 0; i < keys.length; i += 64) await tx.delete(keys.slice(i, i + 64));
     }
     private async write(tx: DurableObjectTransaction | DurableObjectStorage, entry: Entry) {
-        await this.remove(tx, entry.key);
         const chunks = Math.ceil(entry.value.length / chunkSize);
+        const contentHash = await templateDigest(entry.value);
+        const previous = await tx.get<RecordInfo>(infoKey(entry.key));
+        const info = { chunks, metadata: entry.metadata ?? null, contentHash,
+            ...(entry.expiration ? { expiration: entry.expiration } : {}), ...(entry.encoding ? { encoding: entry.encoding } : {}) };
+        if (previous?.contentHash === contentHash && previous.chunks === chunks && previous.encoding === entry.encoding) {
+            // Refreshing quotas/credentials must not rewrite an unchanged node body.
+            if (JSON.stringify(previous) !== JSON.stringify(info)) await tx.put(infoKey(entry.key), info);
+            return;
+        }
+        await this.remove(tx, entry.key);
         for (let start = 0; start < chunks; start += 64) {
             const batch: Record<string, string> = {};
             for (let i = start; i < Math.min(chunks, start + 64); i++) batch[chunkKey(entry.key, i)] = entry.value.slice(i * chunkSize, (i + 1) * chunkSize);
             await tx.put(batch);
         }
-        await tx.put(infoKey(entry.key), { chunks, metadata: entry.metadata ?? null, ...(entry.expiration ? { expiration: entry.expiration } : {}), ...(entry.encoding ? { encoding: entry.encoding } : {}) });
+        await tx.put(infoKey(entry.key), info);
     }
     async fetch(request: Request): Promise<Response> {
         await this.ready;
@@ -113,6 +124,15 @@ export class StateStore {
                 const currentEpoch = await tx.get<number>('epoch');
                 if (epoch !== currentEpoch) throw new HTTPException(409, { message: '数据版本已更新，请重试本次操作。' });
                 if (op === 'get') return this.read(tx, args.key);
+                if (op === 'getMany') {
+                    if (!Array.isArray(args.keys) || args.keys.length > 16
+                        || args.keys.some((key: unknown) => typeof key !== 'string' || !/^(?:sys:|profile:)/.test(key))) {
+                        throw new HTTPException(400, { message: '批量读取仅支持最多 16 项控制配置。' });
+                    }
+                    const records: {value: string | null; metadata: any; encoding?: string}[] = [];
+                    for (const key of args.keys) records.push(await this.read(tx, key));
+                    return records;
+                }
                 if (op === 'list') {
                     const entries = await tx.list<RecordInfo>({ prefix: infoKey(args.prefix ?? '') });
                     const all = [...entries].filter(([, info]) => !info.expiration || info.expiration > Date.now() / 1000);
@@ -201,6 +221,7 @@ export function durableNamespace(namespace: DurableObjectNamespace): AtomicNames
         async get(key: string, type?: any) { const { value, encoding } = await call('get', { key }); return outputValue(value,encoding,type); },
         async getWithMetadata(key: string, type?: any) { const result = await call('get', { key }); return { value: outputValue(result.value,result.encoding,type), metadata: result.metadata }; },
         list(options: any) { return call('list', options); },
+        readMany(keys: string[]) { return call('getMany', { keys }); },
         async put(key: string, value: any, options: any = {}) {
             const binary = typeof value !== 'string';
             const content = binary ? encodeBytes(value instanceof ReadableStream ? await new Response(value).arrayBuffer() : value) : value;
@@ -214,4 +235,15 @@ export function durableNamespace(namespace: DurableObjectNamespace): AtomicNames
         acquireLease(name: string, token: string) { return call('lease', { name, token }); },
         async releaseLease(name: string, token: string) { await call('release', { name, token }); }
     } as unknown as AtomicNamespace;
+}
+
+/** Small control records share a transactional RPC; large node bodies keep their own budget. */
+export async function readControlValues(kv: KVNamespace, keys: string[]): Promise<(string | null)[]> {
+    const atomic = kv as Partial<AtomicNamespace>;
+    if (!atomic.readMany) return Promise.all(keys.map(key => kv.get(key)));
+    const values: (string | null)[] = [];
+    for (let start = 0; start < keys.length; start += 16) {
+        values.push(...(await atomic.readMany(keys.slice(start, start + 16))).map(record => record.value));
+    }
+    return values;
 }

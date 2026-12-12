@@ -35,7 +35,10 @@ function aiFilter(filters: readonly string[], index: number): string {
 }
 
 export function diagnoseNode(name: string, templateFilters?: ReadonlyMap<string, string>) {
-    const slot = Number(/^\[订阅 (\d+)(?: \[\d+\])?\]/.exec(name)?.[1]) || undefined;
+    const legacySlot = Number(/^\[订阅 (\d+)(?: \[\d+\])?\]/.exec(name)?.[1]);
+    const code = /\s·\s([A-Z]{1,2})\d+\b/i.exec(name)?.[1] ?? /^\[([A-Z]{1,2})\]\s/i.exec(name)?.[1];
+    const codedSlot = code ? [...code.toUpperCase()].reduce((number, letter) => number * 26 + letter.charCodeAt(0) - 64, 0) : 0;
+    const slot = legacySlot || (codedSlot >= 1 && codedSlot <= 32 ? codedSlot : undefined);
     const filters = aiRegionGroups.map(([, original, fallback]) => templateFilters?.get(original)
         || (original === '🇹🇼 台湾节点' ? templateFilters?.get('🇼🇸 台湾节点') : undefined)
         || fallback);

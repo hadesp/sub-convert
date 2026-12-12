@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { UrlController } from '../controllers/url.controller';
 import { UrlService } from '../services/url.service';
 import { HTTPException } from 'hono/http-exception';
-import { isProfileId, profileOption, readProfile, readProfileKey } from '../services/subscription-profiles';
+import { isProfileId, profileOption, readProfileWithKey } from '../services/subscription-profiles';
 import { profileProvider, profileSources } from '../services/profile-providers';
 import { keyMatches, readConvertAuth } from '../services/desk-security';
 import { customRulesKey, readHostedTemplate } from '../services/desk-templates';
@@ -43,7 +43,7 @@ subRoute.get('/sub/profile/:id', async c => {
     const kv = c.env.SUB_KV;
     const deny = () => new HTTPException(403, { message: '口令无效。' });
     if (!isProfileId(id) || !kv) throw deny();
-    const [profile, expected] = await Promise.all([readProfile(kv, id), readProfileKey(kv, id)]);
+    const [profile, expected] = await readProfileWithKey(kv, id);
     if (!profile?.enabled || !expected) throw deny();
     const headers = c.req.raw.headers;
     const query = c.req.query('key') ?? (profile.allowQueryAuth === undefined ? c.req.query('token') : undefined);
@@ -80,7 +80,7 @@ subRoute.get('/sub/provider/:id/:slot', async c => {
     const { id, slot } = c.req.param();
     const kv = c.env.SUB_KV;
     if (!kv || !isProfileId(id) || !isProfileId(slot)) return emptySite404(c);
-    const [profile, key] = await Promise.all([readProfile(kv, id), readProfileKey(kv, id)]);
+    const [profile, key] = await readProfileWithKey(kv, id);
     if (!profile?.enabled || !key) return emptySite404(c);
     const response = await profileProvider(kv, profile, key, slot, c.req.raw);
     if (!response) return emptySite404(c);

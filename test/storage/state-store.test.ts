@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { StateStore, durableNamespace } from '../../src/storage/state-store';
+import { StateStore, durableNamespace, readControlValues } from '../../src/storage/state-store';
 import { saveHostedSubscription } from '../../src/services/hosted-subscriptions';
 import { createBackup, restoreBackup } from '../../src/services/desk-backup';
 import { refreshLibraryItem } from '../../src/services/subscription-library';
@@ -86,6 +86,19 @@ describe('transactional cloud state',()=>{
         await admin.atomicRestore([{key:'test',value:'restored'}],[]);
         await expect(older.put('test','stale')).rejects.toMatchObject({status:409});
         expect(await f.client().get('test')).toBe('restored');
+    });
+    it('reads control records coherently and keeps unchanged node body chunks intact',async()=>{
+        const f=fixture(),kv=f.client();
+        await kv.put('profile:test','{"id":"test"}');
+        await kv.put('sys:profile-key:test','credential');
+        expect(await readControlValues(kv,['profile:test','sys:profile-key:test','sys:missing'])).toEqual(['{"id":"test"}','credential',null]);
+        await kv.put('sub:pool',raw,{metadata:{nodes:1,fetchedAt:'first'}});
+        const put=vi.spyOn(f.storage,'put'),remove=vi.spyOn(f.storage,'delete');
+        await kv.put('sub:pool',raw,{metadata:{nodes:1,fetchedAt:'second'}});
+        expect(put.mock.calls.map(call=>call[0])).toEqual(['record:sub:pool']);
+        expect(remove).not.toHaveBeenCalled();
+        expect((await kv.getWithMetadata('sub:pool')).metadata).toMatchObject({fetchedAt:'second'});
+        expect(await kv.get('sub:pool')).toBe(raw);
     });
     it('exports a single consistent snapshot and invalidates derived status after restore',async()=>{
         const f=fixture(),kv=f.client();

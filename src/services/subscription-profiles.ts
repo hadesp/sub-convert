@@ -3,6 +3,7 @@ import { randomSubscriptionKey, validatePassword } from '../shared/kvAuth';
 import { sourceUrl } from '../shared/sourceUrl';
 import { subscriptionName } from './hosted-subscriptions';
 import { authHeaderName, isIndependentKey, optionalRecipient } from './desk-security';
+import { readControlValues } from '../storage/state-store';
 
 export const profilePrefix = 'profile:';
 export const keyPrefix = 'sys:profile-key:';
@@ -119,12 +120,18 @@ export function readProfileKey(kv: KVNamespace, id: string) {
     return isProfileId(id) ? kv.get(keyPrefix + id) : Promise.resolve(null);
 }
 
+export async function readProfileWithKey(kv: KVNamespace, id: string): Promise<[SubscriptionProfile | null, string | null]> {
+    if (!isProfileId(id)) return [null, null];
+    const [value, key] = await readControlValues(kv, [profilePrefix + id, keyPrefix + id]);
+    return [value === null ? null : JSON.parse(value), key];
+}
+
 export async function listProfiles(kv: KVNamespace): Promise<SubscriptionProfile[]> {
     const profiles: SubscriptionProfile[] = [];
     let cursor: string | undefined;
     do {
         const page: KVNamespaceListResult<unknown> = await kv.list({ prefix: profilePrefix, cursor, limit: 50 });
-        const loaded = await Promise.all(page.keys.map(key => readProfile(kv, key.name.slice(profilePrefix.length))));
+        const loaded = (await readControlValues(kv, page.keys.map(key => key.name))).map(value => value === null ? null : JSON.parse(value) as SubscriptionProfile);
         profiles.push(...loaded.filter(profile => profile !== null));
         cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);

@@ -39,4 +39,9 @@ describe('MRS and rule integrity regressions',()=>{
         const response=await app.fetch(new Request('https://worker.example/sub'),{SUB_KV:{get},REQUEST_RATE:{limit}} as any);
         expect(response.status).toBe(429);expect(get).not.toHaveBeenCalled();expect(response.headers.get('Retry-After')).toBe('60');
     });
+    it.each(['/desk/login','/tv/login'])('applies the shared login limiter to %s before credential reads',async(path)=>{
+        const get=vi.fn(),limit=vi.fn(async()=>({success:false}));
+        const response=await createApp({repo:null}).fetch(new Request('https://worker.example'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"password":"wrong"}'}),{SUB_KV:{get},LOGIN_RATE:{limit}} as any);
+        expect(response.status).toBe(429);expect(get).not.toHaveBeenCalled();expect(limit).toHaveBeenCalledWith({key:'unknown:login'});
+    });
 });

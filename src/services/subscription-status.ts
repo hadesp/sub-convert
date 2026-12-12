@@ -8,6 +8,7 @@ import { readAlertConfig, sendAlertEmail, sendAlertWebhook, type AlertConfig } f
 import { listProfiles, slotStatusKey, statusPrefix, type ProfileSlot } from './subscription-profiles';
 import { libraryMetrics, libraryPrefix, librarySource, PoolRefreshError, readFetchAttempt, readStatusMap, refreshLibraryItem, type StatusMap } from './subscription-library';
 import type { AtomicNamespace } from '../storage/state-store';
+import { readControlValues } from '../storage/state-store';
 
 type Health = 'HEALTHY' | 'WARNING' | 'INVALID';
 type AlertState = Exclude<Health, 'HEALTHY'>;
@@ -32,11 +33,8 @@ interface Run {
 }
 
 export async function readInspection(kv: KVNamespace, now = Date.now()) {
-    const [config, auto, manual] = await Promise.all([
-        kv.get<typeof defaultInspection>(inspectionConfigKey, 'json'),
-        kv.get<Run>(runPrefix + 'auto', 'json'),
-        kv.get<Run>(runPrefix + 'manual', 'json')
-    ]);
+    const values = await readControlValues(kv, [inspectionConfigKey, runPrefix + 'auto', runPrefix + 'manual']);
+    const [config, auto, manual] = values.map(value => value === null ? null : JSON.parse(value)) as [typeof defaultInspection | null, Run | null, Run | null];
     const settings = config ?? defaultInspection;
     const due = auto ? Date.parse(auto.checkedAt) + settings.intervalHours * hour : now;
     const next = Math.max(Math.ceil(due / hour) * hour, (Math.floor(now / hour) + 1) * hour);
