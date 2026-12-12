@@ -1,7 +1,7 @@
 proxies:
-  - name: 日本 01
-    type: ss
-    server: node.example
-    port: 443
-    cipher: aes-128-gcm
-    password: synthetic
+    - name: 日本 01
+      type: ss
+      server: node.example
+      port: 443
+      cipher: aes-128-gcm
+      password: synthetic

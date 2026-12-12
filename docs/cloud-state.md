@@ -31,7 +31,12 @@ TTL. Old v3 snapshots are never read by the live application. The original KV's 
 cache records may be removed after the migration backup and verification; the actual
 subscription records must be retained until a separate retention decision.
 
-Rate bindings allow 60 expensive requests/minute/IP and 10 login attempts/minute/IP.
+Rate bindings allow 60 expensive requests/minute/IP and 30 anonymous conversions/minute/IP.
+Login limits count failures only: 5/minute/IP and a 15-minute lock after 20 consecutive
+failures. Correct login resets the consecutive count, not the current minute's failures.
+TV file/proxy failures have a separate 10/minute/IP budget and a 10-minute lock.
+Native rate bindings are backed by transactional SQLite counters; successful playback
+does not consume the failure budget. IPs in the persistent counters are hashed.
 Requests have a 24,000-character URL budget and at most 32 input sources. Repeated
 error summaries are throttled, and credentials/query strings are excluded from logs.
 
@@ -42,3 +47,22 @@ live changes. Use the transactional backup API and a compatible adapter for roll
 Validation: Vitest regression suite, TypeScript checks, real workerd/SQLite transaction
 integration, cloud profile/provider and hosted-file checks, and an actual OpenClash XYZ
 update. The router requires no additional repair scripts or subscription changes.
+
+The existing object namespace and identity are retained. A derived `record_index` and
+`library_ids` index is built once in batches from existing manifests, without copying
+or replacing node bodies, profile credentials, or settings. The library endpoint uses
+SQL keyset pagination (`id > cursor ORDER BY id LIMIT limit + 1`), and the UI loads the
+next page on demand. Backups and scheduled checks continue to iterate in batches.
+
+TV authorization and HEAD use metadata only. Authorized GET then reads the body.
+Provider cache keys use a normalized node-content hash, preserving node order; refresh
+timestamps alone do not invalidate the cache. Older records acquire that derived hash
+lazily with a compare-and-set operation, retaining concurrently rotated credentials.
+Successful refreshes remove older failures in the same transaction. Readers also ignore
+failures older than the latest successful result, including pre-upgrade records.
+
+Management responses are same-origin; public subscription, AI-rule and TV read/proxy
+responses retain wildcard CORS. HSTS is set on every response. Validated AI rule responses
+use a one-day edge cache and advertise seven-day stale-while-revalidate to downstreams.
+The emitted rules, pool order and roles, MRS policy and Gemini probe settings are unchanged.
+Node 22 is used in CI and Docker. Lint, type checks and tests gate release publication.

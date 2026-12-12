@@ -2,23 +2,24 @@
 // After adding bindings to `wrangler.toml`, regenerate this interface via `npm run cf-typegen`
 
 interface Env {
-    BACKEND?: string;
-    DEFAULT_BACKEND?: string;
-    CUSTOM_BACKEND?: string;
-    LOCK_BACKEND?: boolean;
-    REMOTE_CONFIG?: string;
-    CHUNK_COUNT?: string;
-    DB?: D1Database;
-    /** 短链服务是否启用，由运行时适配层根据仓储可用性注入 */
-    SHORT_URL_ENABLED?: boolean;
-    /** 短链管理页访问密钥；未配置时禁止进入管理页 */
-    SHORT_URL_KEY?: string;
-    ADMIN_KEY?: string;
-    SUB_KV?: KVNamespace;
-    STATE_STORE?: DurableObjectNamespace;
-    REQUEST_RATE?: import('./src/bindings').AppEnv['REQUEST_RATE'];
-    LOGIN_RATE?: import('./src/bindings').AppEnv['LOGIN_RATE'];
-    ALERT_WEBHOOK_URL?: string;
-    EMAIL?: import('./src/bindings').AppEnv['EMAIL'];
+  BACKEND?: string;
+  DEFAULT_BACKEND?: string;
+  CUSTOM_BACKEND?: string;
+  LOCK_BACKEND?: boolean;
+  REMOTE_CONFIG?: string;
+  CHUNK_COUNT?: string;
+  DB?: D1Database;
+  /** 短链服务是否启用，由运行时适配层根据仓储可用性注入 */
+  SHORT_URL_ENABLED?: boolean;
+  /** 短链管理页访问密钥；未配置时禁止进入管理页 */
+  SHORT_URL_KEY?: string;
+  ADMIN_KEY?: string;
+  SUB_KV?: KVNamespace;
+  STATE_STORE?: DurableObjectNamespace;
+  REQUEST_RATE?: import('./src/bindings').AppEnv['REQUEST_RATE'];
+  LOGIN_RATE?: import('./src/bindings').AppEnv['LOGIN_RATE'];
+  TV_FAILURE_RATE?: import('./src/bindings').AppEnv['TV_FAILURE_RATE'];
+  ANON_CONVERT_RATE?: import('./src/bindings').AppEnv['ANON_CONVERT_RATE'];
+  ALERT_WEBHOOK_URL?: string;
+  EMAIL?: import('./src/bindings').AppEnv['EMAIL'];
 }
-

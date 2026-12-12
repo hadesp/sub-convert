@@ -2,17 +2,68 @@
     "$schema": "node_modules/wrangler/config-schema.json",
     "name": "site-blog-hub",
     "main": "src/adapters/cloudflare.ts",
-    "compatibility_date": "2025-12-01",
-    "compatibility_flags": ["nodejs_compat"],
+    "compatibility_date": "2026-12-12",
+    "compatibility_flags": [
+        "nodejs_compat"
+    ],
     "workers_dev": false,
     "preview_urls": false,
-    "durable_objects": { "bindings": [{ "name": "STATE_STORE", "class_name": "StateStore" }] },
-    "migrations": [{ "tag": "state-store-v1", "new_sqlite_classes": ["StateStore"] }],
-    "ratelimits": [
-        { "name": "REQUEST_RATE", "namespace_id": "2026121101", "simple": { "limit": 60, "period": 60 } },
-        { "name": "LOGIN_RATE", "namespace_id": "2026121102", "simple": { "limit": 10, "period": 60 } }
+    "durable_objects": {
+        "bindings": [
+            {
+                "name": "STATE_STORE",
+                "class_name": "StateStore"
+            }
+        ]
+    },
+    "migrations": [
+        {
+            "tag": "state-store-v1",
+            "new_sqlite_classes": [
+                "StateStore"
+            ]
+        }
     ],
-    "routes": [{ "pattern": "blog.52052009.xyz", "custom_domain": true }],
+    "ratelimits": [
+        {
+            "name": "REQUEST_RATE",
+            "namespace_id": "2026121101",
+            "simple": {
+                "limit": 60,
+                "period": 60
+            }
+        },
+        {
+            "name": "LOGIN_RATE",
+            "namespace_id": "2026121102",
+            "simple": {
+                "limit": 5,
+                "period": 60
+            }
+        },
+        {
+            "name": "TV_FAILURE_RATE",
+            "namespace_id": "2026121203",
+            "simple": {
+                "limit": 10,
+                "period": 60
+            }
+        },
+        {
+            "name": "ANON_CONVERT_RATE",
+            "namespace_id": "2026121204",
+            "simple": {
+                "limit": 30,
+                "period": 60
+            }
+        }
+    ],
+    "routes": [
+        {
+            "pattern": "blog.52052009.xyz",
+            "custom_domain": true
+        }
+    ],
     "kv_namespaces": [
         {
             "binding": "SUB_KV",
@@ -21,9 +72,22 @@
     ],
     "observability": {
         "enabled": true,
-        "logs": { "enabled": true, "invocation_logs": false },
-        "traces": { "enabled": false }
+        "logs": {
+            "enabled": true,
+            "invocation_logs": false
+        },
+        "traces": {
+            "enabled": false
+        }
     },
-    "send_email": [{ "name": "EMAIL" }],
-    "triggers": { "crons": ["0 * * * *"] }
+    "send_email": [
+        {
+            "name": "EMAIL"
+        }
+    ],
+    "triggers": {
+        "crons": [
+            "0 * * * *"
+        ]
+    }
 }

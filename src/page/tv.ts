@@ -21,7 +21,7 @@ ul{list-style:none;margin:.7rem 0 0;padding:0}.file-row{border-top:1px solid var
 `;
 
 function page(title: string, layout: string, body: string): string {
-    return `<!doctype html>
+  return `<!doctype html>
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
@@ -35,8 +35,13 @@ function page(title: string, layout: string, body: string): string {
 }
 
 export function tvLoginPage(failed = false): string {
-    const error = failed ? '<p class="status" data-error="true" role="alert">主密码错误。</p>' : '';
-    return page('文件托管登录', 'login', `
+  const error = failed
+    ? '<p class="status" data-error="true" role="alert">主密码错误。</p>'
+    : '';
+  return page(
+    '文件托管登录',
+    'login',
+    `
 <section class="panel">
     <h1>文件托管登录</h1>
     <form id="tv-login-form" method="post" action="/tv/login">
@@ -44,7 +49,8 @@ export function tvLoginPage(failed = false): string {
         ${error}
         <button class="primary" type="submit">登录</button>
     </form>
-</section>`);
+</section>`
+  );
 }
 
 const controls = String.raw`
@@ -171,7 +177,10 @@ api('/tv/list').then(result => {
 </script>
 `;
 
-export const tvPage = page('文件上传托管', 'dashboard', String.raw`
+export const tvPage = page(
+  '文件上传托管',
+  'dashboard',
+  String.raw`
 <header>
     <h1>文件上传托管</h1>
     <form method="post" action="/tv/logout"><button type="submit">退出登录</button></form>
@@ -202,4 +211,5 @@ export const tvPage = page('文件上传托管', 'dashboard', String.raw`
     <p id="empty" class="muted">正在读取文件列表…</p>
     <ul id="files"></ul>
 </section>
-    ` + controls);
+  ` + controls
+);

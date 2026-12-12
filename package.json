@@ -4,17 +4,17 @@
     "version": "0.0.2",
     "private": true,
     "engines": {
-        "node": ">=24.0.0"
+        "node": ">=22.13.0"
     },
     "scripts": {
         "deploy": "wrangler deploy",
         "dev": "wrangler dev",
         "start": "wrangler dev",
         "cf-typegen": "wrangler types",
-        "build": "tsdown",
-        "build:worker": "tsdown -F worker",
+        "build": "pnpm build:worker && pnpm build:node",
+        "build:worker": "node scripts/build-worker.mjs",
         "build:node": "tsdown -F node",
-        "pages": "tsdown -F worker",
+        "pages": "pnpm build:worker",
         "dev:node": "NODE_OPTIONS=--no-warnings=ExperimentalWarning tsx watch src/adapters/node.ts",
         "start:node": "NODE_OPTIONS=--no-warnings=ExperimentalWarning node dist/node/server.mjs",
         "docker:build": "docker build -t sub-convert .",
@@ -32,7 +32,8 @@
         "cloudflare-tools": "^0.2.3",
         "hono": "^4.12.14",
         "js-yaml": "^4.1.0",
-        "qrcode-generator": "^2.0.4"
+        "qrcode-generator": "^2.0.4",
+        "regexpu-core": "6.4.0"
     },
     "devDependencies": {
         "@cloudflare/workers-types": "^4.20260421.1",
@@ -41,6 +42,7 @@
         "@jawyn/tsconfig": "^0.0.1",
         "@types/js-yaml": "^4.0.9",
         "@types/node": "^24.12.2",
+        "esbuild": "0.28.2",
         "eslint": "^10.2.1",
         "jiti": "^2.6.1",
         "prettier": "^3.8.3",
@@ -48,6 +50,6 @@
         "tsx": "^4.21.0",
         "typescript": "^5.7.2",
         "vitest": "^5.0.3",
-        "wrangler": "^4.84.0"
+        "wrangler": "^4.173.1"
     }
 }

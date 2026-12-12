@@ -1,25 +1,52 @@
 {
     "$schema": "https://json.schemastore.org/tsconfig",
-    "extends": "@jawyn/tsconfig/tsconfig.node.json",
     "compilerOptions": {
+        "composite": true,
         "target": "es2022",
         "jsx": "react-jsx",
-        "lib": ["es2022"],
+        "lib": [
+            "es2022"
+        ],
+        "useDefineForClassFields": true,
+        "emitDecoratorMetadata": true,
+        "experimentalDecorators": true,
         "baseUrl": "./",
-
         "module": "es2022",
         "moduleResolution": "Bundler",
         "resolveJsonModule": true,
-        "types": ["@cloudflare/workers-types/2023-07-01", "node"],
+        "types": [
+            "@cloudflare/workers-types/2023-07-01",
+            "node"
+        ],
         "allowJs": true,
         "checkJs": false,
         "strict": true,
+        "strictBindCallApply": true,
+        "strictFunctionTypes": true,
+        "strictNullChecks": true,
+        "strictPropertyInitialization": true,
+        "alwaysStrict": false,
+        "noFallthroughCasesInSwitch": true,
+        "noImplicitAny": false,
+        "noImplicitReturns": true,
+        "noImplicitThis": true,
+        "noUnusedLocals": true,
+        "noUnusedParameters": true,
+        "importHelpers": false,
         "noEmit": true,
+        "removeComments": false,
         "allowSyntheticDefaultImports": true,
+        "esModuleInterop": true,
         "forceConsistentCasingInFileNames": true,
         "isolatedModules": true,
+        "verbatimModuleSyntax": true,
         "skipLibCheck": true
     },
-    "include": ["worker-configuration.d.ts", "src/**/*.ts"],
-    "exclude": ["test"]
+    "include": [
+        "worker-configuration.d.ts",
+        "src/**/*.ts"
+    ],
+    "exclude": [
+        "test"
+    ]
 }

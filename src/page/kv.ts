@@ -1,25 +1,41 @@
-import { deskSecurityPanel, deskTemplatesPanel, deskToolsScript, deskUtilityDialogs } from './desk-tools';
+import {
+  deskAlertsPanel,
+  deskProfilePanel,
+  deskProfileScript,
+  deskRulePanel
+} from './desk-profiles';
 import { deskQrScript } from './desk-qr.generated';
-import { deskAlertsPanel, deskProfilePanel, deskProfileScript, deskRulePanel } from './desk-profiles';
 import { deskStyle } from './desk-style';
+import {
+  deskSecurityPanel,
+  deskTemplatesPanel,
+  deskToolsScript,
+  deskUtilityDialogs
+} from './desk-tools';
 
 const brand = '<span class="brand-mark" aria-hidden="true"></span>';
-const toast = '<div id="desk-toasts" class="toast-region" aria-hidden="true"></div>';
+const toast =
+  '<div id="desk-toasts" class="toast-region" aria-hidden="true"></div>';
 const tabs = [
-    ['profiles', '订阅档案'],
-    ['snapshots', '订阅库'],
-    ['rules', '规则与模板'],
-    ['monitor', '监控与安全']
+  ['profiles', '订阅档案'],
+  ['snapshots', '订阅库'],
+  ['rules', '规则与模板'],
+  ['monitor', '监控与安全']
 ];
-const tabButtons = tabs.map(([id, name], index) => '<button type="button" class="tab btn-ghost" role="tab" id="tab-' + id
-    + '" aria-controls="view-' + id + '" aria-selected="' + (index === 0) + '" tabindex="' + (index === 0 ? '0' : '-1') + '" data-desk-tab="' + id + '">'
-    + name + '</button>').join('');
-const view = (id: string, content: string) => '<section class="stack" id="view-' + id + '" role="tabpanel" aria-labelledby="tab-' + id
-    + '"' + (id === 'profiles' ? '' : ' hidden') + '>' + content + '</section>';
-const page = (body: string, script: string, login = false) => `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="referrer" content="same-origin">${login ? '<meta name="robots" content="noindex,nofollow"><title>Notes · 写作台</title>' : '<title>Desk 管理控制台</title>'}<style>${deskStyle}</style></head>
-<body>${body}${toast}<script>${commonScript}${script}</script></body></html>`;
+const tabButtons = tabs
+  .map(
+    ([id, name], index) =>
+      `<button type="button" class="tab btn-ghost" role="tab" id="tab-${
+        id
+      }" aria-controls="view-${id}" aria-selected="${index === 0}" tabindex="${index === 0 ? '0' : '-1'}" data-desk-tab="${id}">${
+        name
+      }</button>`
+  )
+  .join('');
+const view = (id: string, content: string) =>
+  `<section class="stack" id="view-${id}" role="tabpanel" aria-labelledby="tab-${
+    id
+  }"${id === 'profiles' ? '' : ' hidden'}>${content}</section>`;
 
 const commonScript = String.raw`
 const desk = (() => {
@@ -110,9 +126,13 @@ const desk = (() => {
   return { get, element, button, api, report, passwordToggle };
 })();
 `;
+const page = (body: string, script: string, login = false) => `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin">${login ? '<meta name="robots" content="noindex,nofollow"><title>Notes · 写作台</title>' : '<title>Desk 管理控制台</title>'}<style>${deskStyle}</style></head>
+<body>${body}${toast}<script>${commonScript}${script}</script></body></html>`;
 
 export const kvLoginPage = page(
-    '<main class="login-layout"><section class="login-card" aria-labelledby="login-title">' + brand + String.raw`
+  `<main class="login-layout"><section class="login-card" aria-labelledby="login-title">${brand}${String.raw`
 <h1 id="login-title">Notes</h1>
 <p>输入访问口令继续。</p>
 <form id="login-form">
@@ -122,7 +142,8 @@ export const kvLoginPage = page(
   <button id="login-button" class="btn-primary" type="submit">继续</button>
   <p id="login-status" class="status-line notice-error" role="status" aria-live="polite"></p>
 </form></section></main>
-`, String.raw`
+`}`,
+  String.raw`
 (() => {
   const { get, api, report, passwordToggle } = desk;
   const input = get('master-password'), submit = get('login-button');
@@ -145,7 +166,9 @@ export const kvLoginPage = page(
     }
   });
 })();
-`, true);
+`,
+  true
+);
 
 const snapshotPanel = String.raw`
 <div class="section-heading"><div><h1>订阅库</h1><p>管理远程订阅和自建节点池。</p></div></div>
@@ -194,10 +217,12 @@ const snapshotPanel = String.raw`
   </div>
   <p id="library-batch-status" class="status-line" role="status" aria-live="polite"></p>
   <div id="subscription-list" class="subscription-grid library-rows"></div>
+  <button id="library-load-more" type="button" class="btn-secondary" hidden>加载更多</button>
 </section>
 `;
 
-const monitorPanel = String.raw`
+const monitorPanel = `${
+  String.raw`
 <div class="section-heading"><div><h1>监控与安全</h1><p>查看订阅巡检结果，管理通知和登录密码。</p></div></div>
 <section class="card" aria-labelledby="monitor-title">
   <div class="card-head"><div><h2 id="monitor-title">订阅健康巡检</h2><p>仅统计已启用档案中的已启用槽位。</p></div></div>
@@ -211,7 +236,9 @@ const monitorPanel = String.raw`
   <p id="monitor-status" class="status-line" role="status"></p>
 </section>
 <div class="monitor-grid">
-` + deskAlertsPanel + String.raw`
+    ` +
+  deskAlertsPanel +
+  String.raw`
 <section class="card" aria-labelledby="password-title">
   <div class="card-head"><div><h2 id="password-title">修改主密码</h2><p>密码更改后，当前会话将自动更新。</p></div></div>
   <form id="password-form" class="stack">
@@ -222,13 +249,18 @@ const monitorPanel = String.raw`
   </form>
   <p id="password-status" class="status-line" role="status" aria-live="polite"></p>
 </section></div>
-` + deskSecurityPanel + '<details class="card advanced"><summary>高级：分组规则自测</summary><div class="advanced-content">' + deskRulePanel + '</div></details>';
+    ` +
+  deskSecurityPanel
+}<details class="card advanced"><summary>高级：分组规则自测</summary><div class="advanced-content">${deskRulePanel}</div></details>`;
 
-const shell = String.raw`
+const shell = `${
+  String.raw`
 <header class="topbar">
   <div class="layout topbar-inner">
     <div class="brand">
-` + brand + String.raw`
+    ` +
+  brand +
+  String.raw`
       <div><div class="brand-name">Desk 管理控制台</div>
         <div class="health-strip" id="desk-health" aria-label="全局订阅健康状态">
           <span class="health-count" data-health="HEALTHY">正常 <b id="health-healthy">–</b></span>
@@ -239,7 +271,9 @@ const shell = String.raw`
       </div>
     </div>
     <nav class="tabs" aria-label="功能分区" role="tablist">
-` + tabButtons + String.raw`
+    ` +
+  tabButtons +
+  String.raw`
     </nav>
     <div class="topbar-actions">
       <button id="status-refresh" class="btn-secondary" type="button">立即检测</button>
@@ -251,10 +285,16 @@ const shell = String.raw`
 <main class="layout workspace">
   <div id="desk-alert-banner" aria-label="订阅巡检告警" role="region" hidden></div>
   <p id="desk-status" class="status-line" role="status" aria-live="polite"></p>
-` + view('profiles', deskProfilePanel) + view('snapshots', snapshotPanel)
-    + view('rules', deskTemplatesPanel) + view('monitor', monitorPanel) + '</main>' + deskUtilityDialogs;
+    ` +
+  view('profiles', deskProfilePanel) +
+  view('snapshots', snapshotPanel) +
+  view('rules', deskTemplatesPanel) +
+  view('monitor', monitorPanel)
+}</main>${deskUtilityDialogs}`;
 
-export const kvPage = page(shell, String.raw`
+export const kvPage = page(
+  shell,
+  String.raw`
 (() => {
   const { get, element, button, api, report, passwordToggle } = desk;
   const tabs = Array.from(document.querySelectorAll('[data-desk-tab]'));
@@ -534,16 +574,20 @@ export const kvPage = page(shell, String.raw`
     report('list-status', count ? '共 ' + count + ' 个订阅。' : '暂无已存订阅。');
   }
   let refreshVersion = 0;
-  async function refreshList() {
+  let libraryCursor = '';
+  async function refreshList(append = false) {
     const version = ++refreshVersion;
     listLoading = true;
     updateBatchControls();
     report('list-status', '正在加载…');
     try {
-      const data = await api('/desk/list');
+      const data = await api('/desk/list?limit=50' + (append && libraryCursor ? '&cursor=' + encodeURIComponent(libraryCursor) : ''));
       if (version !== refreshVersion) return;
+      libraryCursor = data.cursor || '';
+      get('library-load-more').hidden = data.list_complete !== false;
       const items = Array.isArray(data.subscriptions) ? data.subscriptions : [];
-      desk.snapshots = items;
+      if (append) items.unshift(...(desk.snapshots || []));
+      desk.snapshots = [...new Map(items.map(item => [item.name, item])).values()];
       const available = new Set(items.map(item => item.name));
       for (const name of selectedPools) if (!available.has(name)) selectedPools.delete(name);
       get('subscription-list').replaceChildren(...items.map(snapshotCard));
@@ -559,7 +603,8 @@ export const kvPage = page(shell, String.raw`
       }
     }
   }
-  desk.refreshSnapshots = refreshList;
+  desk.refreshSnapshots = () => refreshList();
+  get('library-load-more').addEventListener('click', () => { if (!listLoading) refreshList(true); });
   const syncDialog = get('library-sync-dialog');
   let syncPool;
   function openSync(item) {
@@ -678,4 +723,8 @@ export const kvPage = page(shell, String.raw`
     finally { get('password-button').disabled = false; }
   });
 })();
-` + deskProfileScript + deskQrScript + deskToolsScript);
+    ` +
+  deskProfileScript +
+  deskQrScript +
+  deskToolsScript
+);

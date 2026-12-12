@@ -21,8 +21,11 @@ jobs:
                   version: latest
             - uses: actions/setup-node@v4
               with:
-                  node-version: latest
+                  node-version: '22'
             - run: pnpm install --no-frozen-lockfile
+            - run: pnpm lint
+            - run: pnpm exec tsc --noEmit
+            - run: pnpm test
             - name: Build Cloudflare Worker bundle
               run: pnpm run build:worker
             - name: Upload artifact

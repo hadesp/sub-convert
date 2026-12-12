@@ -1,0 +1,310 @@
+import { realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildWorker } from '../../scripts/build-worker.mjs';
+
+const require = createRequire(
+  realpathSync(resolve('node_modules/wrangler/package.json'))
+);
+const { Miniflare, convertV4MiniflareOptions } = require('miniflare');
+
+let mf: any;
+let namespace: any;
+let currentOptions: any;
+beforeAll(async () => {
+  const result = await buildWorker(false);
+  currentOptions = convertV4MiniflareOptions({
+    name: 'optimization-test',
+    modules: true,
+    script: result.outputFiles[0].text,
+    compatibilityDate: '2026-12-12',
+    compatibilityFlags: ['nodejs_compat'],
+    kvNamespaces: ['SUB_KV'],
+    durableObjects: {
+      STATE_STORE: { className: 'StateStore', useSQLite: true }
+    },
+    bindings: { ADMIN_KEY: 'integration-master' }
+  });
+  const seedScript = `export class StateStore {
+    constructor(ctx) { this.ctx = ctx; }
+    async fetch() {
+      await this.ctx.storage.put({initialized:true,epoch:42,
+        'record:sub:kept':{chunks:1,metadata:{nodes:1,subKey:'kept-sub-key'}},'value:sub:kept:0':'retained node body',
+        'record:profile:001':{chunks:1,metadata:null},'value:profile:001:0':'{"slots":["AI1","AI2","AI3","backup","regular"],"ageMode":"top","authHeaderName":"X-Wlab"}',
+        'record:sys:profile-key:001':{chunks:1,metadata:null},'value:sys:profile-key:001:0':'kept-profile-key'});
+      return new Response('seeded');
+    }
+  }; export default {fetch(){return new Response('seed')}};`;
+  const seeded = convertV4MiniflareOptions({
+    name: 'optimization-test',
+    modules: true,
+    script: seedScript,
+    compatibilityDate: '2026-12-12',
+    durableObjects: {
+      STATE_STORE: { className: 'StateStore', useSQLite: true }
+    }
+  });
+  mf = new Miniflare(seeded);
+  const oldNamespace = await mf.getDurableObjectNamespace('STATE_STORE');
+  await oldNamespace
+    .get(oldNamespace.idFromName('existing-production'))
+    .fetch('https://seed.internal/');
+  await mf.setOptions(currentOptions);
+  namespace = await mf.getDurableObjectNamespace('STATE_STORE');
+}, 60_000);
+afterAll(async () => {
+  await mf?.dispose();
+});
+async function client() {
+  const stub = namespace.get(namespace.idFromName(crypto.randomUUID()));
+  return async (op: string, args: any = {}, epoch = 1) => {
+    const response = await stub.fetch('https://state.internal/', {
+      method: 'POST',
+      body: JSON.stringify({ op, args, epoch })
+    });
+    return { status: response.status, value: (await response.json()) as any };
+  };
+}
+describe('real workerd SQLite optimization contracts', () => {
+  it('upgrades an initialized store in place without reimporting legacy KV or changing profile keys, roles, or node bodies', async () => {
+    const stub = namespace.get(namespace.idFromName('existing-production'));
+    const call = async (op: string, args: any = {}) =>
+      (
+        await stub.fetch('https://state.internal/', {
+          method: 'POST',
+          body: JSON.stringify({ op, args, epoch: 42 })
+        })
+      ).json() as Promise<any>;
+    expect(await call('epoch')).toBe(42);
+    expect((await call('get', { key: 'sub:kept' })).value).toBe(
+      'retained node body'
+    );
+    expect((await call('get', { key: 'sys:profile-key:001' })).value).toBe(
+      'kept-profile-key'
+    );
+    expect(
+      JSON.parse((await call('get', { key: 'profile:001' })).value)
+    ).toEqual({
+      slots: ['AI1', 'AI2', 'AI3', 'backup', 'regular'],
+      ageMode: 'top',
+      authHeaderName: 'X-Wlab'
+    });
+    expect((await call('libraryPage', { limit: 1 })).keys).toEqual([
+      { name: 'kept', metadata: { nodes: 1, subKey: 'kept-sub-key' } }
+    ]);
+    const crypto = require('node:crypto');
+    const bodyHash = crypto
+      .createHash('sha256')
+      .update('retained node body')
+      .digest('hex');
+    await call('contentVersion', {
+      key: 'sub:kept',
+      bodyHash,
+      contentHash: 'normalized-old-body'
+    });
+    expect((await call('head', { key: 'sub:kept' })).metadata).toEqual({
+      nodes: 1,
+      subKey: 'kept-sub-key',
+      contentHash: 'normalized-old-body'
+    });
+    expect((await call('get', { key: 'sub:kept' })).value).toBe(
+      'retained node body'
+    );
+  });
+  it('indexes canonical, legacy, and source-only entries once and pages using an exclusive stable keyset', async () => {
+    const call = await client();
+    for (const [key, bytes] of [
+      ['sub:a', 1],
+      ['subscription:a', 9],
+      ['subscription:b', 2],
+      ['sys:sub-source:c', 0],
+      ['sub:d', 4]
+    ] as const)
+      expect(
+        (await call('put', { key, value: 'body', metadata: { bytes } })).status
+      ).toBe(200);
+    const first = (await call('libraryPage', { limit: 2 })).value;
+    expect(first).toMatchObject({
+      keys: [
+        { name: 'a', metadata: { bytes: 1 } },
+        { name: 'b', metadata: { bytes: 2 } }
+      ],
+      cursor: 'b',
+      list_complete: false
+    });
+    const second = (
+      await call('libraryPage', { limit: 2, cursor: first.cursor })
+    ).value;
+    expect(second.keys.map((item: any) => item.name)).toEqual(['c', 'd']);
+    expect(second.list_complete).toBe(true);
+    await call('delete', { key: 'sub:a' });
+    expect(
+      (await call('libraryPage', { limit: 1 })).value.keys[0]
+    ).toMatchObject({ name: 'a', metadata: { bytes: 9 } });
+    await call('delete', { key: 'subscription:a' });
+    expect((await call('libraryPage', { limit: 1 })).value.keys[0].name).toBe(
+      'b'
+    );
+  });
+  it('returns metadata and raw content hashes without loading body chunks and changes derived hashes atomically', async () => {
+    const call = await client();
+    await call('put', {
+      key: 'sub:pool',
+      value: 'body',
+      metadata: { subKey: 'retained' }
+    });
+    const before = (await call('head', { key: 'sub:pool' })).value;
+    expect(before.metadata.subKey).toBe('retained');
+    expect(before.contentHash).toMatch(/^[a-f0-9]{64}$/);
+    await call('contentVersion', {
+      key: 'sub:pool',
+      bodyHash: 'wrong',
+      contentHash: 'stale'
+    });
+    expect(
+      (await call('head', { key: 'sub:pool' })).value.metadata.contentHash
+    ).toBeUndefined();
+    await call('contentVersion', {
+      key: 'sub:pool',
+      bodyHash: before.contentHash,
+      contentHash: 'normalized'
+    });
+    expect((await call('head', { key: 'sub:pool' })).value.metadata).toEqual({
+      subKey: 'retained',
+      contentHash: 'normalized'
+    });
+    expect((await call('get', { key: 'sub:pool' })).value.value).toBe('body');
+  });
+  it('clears old failures in the same transaction as successful body storage, retaining newer failures', async () => {
+    const call = await client();
+    await call('put', {
+      key: 'sys:sub-attempt:pool',
+      value: JSON.stringify({
+        checkedAt: '2026-12-11T00:00:00Z',
+        state: 'LOCAL_REQUIRED'
+      })
+    });
+    await call('put', {
+      key: 'sub:pool',
+      value: 'ok',
+      metadata: { fetchedAt: '2026-12-12T00:00:00Z' }
+    });
+    expect(
+      (await call('get', { key: 'sys:sub-attempt:pool' })).value.value
+    ).toBeNull();
+    await call('put', {
+      key: 'sys:sub-attempt:pool',
+      value: JSON.stringify({
+        checkedAt: '2026-12-13T00:00:00Z',
+        state: 'FAILED'
+      })
+    });
+    await call('put', {
+      key: 'sub:pool',
+      value: 'old success',
+      metadata: { fetchedAt: '2026-12-12T00:00:00Z' }
+    });
+    expect(
+      JSON.parse(
+        (await call('get', { key: 'sys:sub-attempt:pool' })).value.value
+      ).state
+    ).toBe('FAILED');
+  });
+  it('rolls back the SQL index together with record data if restore fails', async () => {
+    const call = await client();
+    const result = await call('restore', {
+      entries: [
+        { key: 'sub:partial', value: 'must rollback' },
+        { key: 'sub:invalid' }
+      ],
+      remove: []
+    }).catch(() => ({ status: 500 }));
+    expect(result.status).not.toBe(200);
+    expect((await call('libraryPage', { limit: 10 })).value.keys).toEqual([]);
+  });
+  it('serializes concurrent failure increments, applies TV and login locks, and resets consecutive failures on success', async () => {
+    const call = await client();
+    const tv = await Promise.all(
+      Array.from({ length: 11 }, () =>
+        call('counter', { action: 'add', key: 'tv:test', policy: 'tv' })
+      )
+    );
+    expect(tv.filter((result) => result.value.blocked)).toHaveLength(1);
+    expect(
+      (
+        await call('counter', {
+          action: 'status',
+          key: 'tv:test',
+          policy: 'tv'
+        })
+      ).value
+    ).toMatchObject({ blocked: true, retryAfter: 600 });
+    for (let i = 0; i < 20; i++)
+      await call('counter', {
+        action: 'add',
+        key: 'login:test',
+        policy: 'login'
+      });
+    expect(
+      (
+        await call('counter', {
+          action: 'status',
+          key: 'login:test',
+          policy: 'login'
+        })
+      ).value.retryAfter
+    ).toBe(900);
+    await call('counter', {
+      action: 'clear',
+      key: 'login:test',
+      policy: 'login'
+    });
+    expect(
+      (
+        await call('counter', {
+          action: 'status',
+          key: 'login:test',
+          policy: 'login'
+        })
+      ).value.blocked
+    ).toBe(false);
+    const anon = await Promise.all(
+      Array.from({ length: 31 }, () =>
+        call('counter', {
+          action: 'add',
+          key: 'anon:test',
+          policy: 'anonymous'
+        })
+      )
+    );
+    expect(anon.filter((result) => result.value.blocked)).toHaveLength(1);
+  });
+  it('keeps namespace identity, DO bindings, workers.dev disabling, and release checks on Node 22', () => {
+    const fs = require('node:fs');
+    const config = JSON.parse(fs.readFileSync('wrangler.jsonc', 'utf8'));
+    expect(config.workers_dev).toBe(false);
+    expect(config.compatibility_date).toBe('2026-12-12');
+    expect(config.durable_objects.bindings).toContainEqual({
+      name: 'STATE_STORE',
+      class_name: 'StateStore'
+    });
+    expect(config.migrations).toEqual([
+      { tag: 'state-store-v1', new_sqlite_classes: ['StateStore'] }
+    ]);
+    const ci = fs.readFileSync(
+      '.github/workflows/cloudflare-release.yml',
+      'utf8'
+    );
+    expect(ci).toContain('node-version: \'22\'');
+    expect(ci.indexOf('pnpm lint')).toBeLessThan(
+      ci.indexOf('pnpm exec tsc --noEmit')
+    );
+    expect(ci.indexOf('pnpm exec tsc --noEmit')).toBeLessThan(
+      ci.indexOf('pnpm test')
+    );
+    expect(ci.indexOf('pnpm test')).toBeLessThan(
+      ci.indexOf('pnpm run build:worker')
+    );
+  });
+});
