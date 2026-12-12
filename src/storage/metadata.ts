@@ -11,12 +11,28 @@ export async function recordHead(
   return entry ? { metadata: entry.metadata } : null;
 }
 
-export async function subscriptionHead(kv: KVNamespace, name: string) {
+export async function subscriptionHead(
+  kv: KVNamespace,
+  name: string
+): Promise<{
+  key: string;
+  exists: boolean;
+  metadata: any;
+  contentHash?: string;
+}> {
   const current = await recordHead(kv, `sub:${name}`);
-  return current
-    ? { ...current, key: `sub:${name}` }
-    : {
-        ...(await recordHead(kv, `subscription:${name}`)),
-        key: `subscription:${name}`
-      };
+  if (current)
+    return {
+      ...current,
+      metadata: current.metadata,
+      exists: true,
+      key: `sub:${name}`
+    };
+  const legacy = await recordHead(kv, `subscription:${name}`);
+  return {
+    ...legacy,
+    key: `subscription:${name}`,
+    exists: !!legacy,
+    metadata: legacy?.metadata
+  };
 }

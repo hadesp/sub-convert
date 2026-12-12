@@ -1,5 +1,6 @@
 import type { Context } from 'hono';
 import type { AppBindings } from '../bindings';
+import type { AtomicNamespace } from '../storage/state-store';
 import { templateDigest } from '../core/confuse/public-cache';
 
 export const auditKey = 'sys:audit_logs';
@@ -10,7 +11,7 @@ interface Audit {
   client: string;
   time: number;
 }
-let lastWrite = 0;
+const pending = new WeakMap<object, Promise<void>>();
 export async function readAudit(kv: KVNamespace, now = Date.now()) {
   const entries = await kv.get<Audit[]>(auditKey, 'json');
   return (entries ?? [])
@@ -26,24 +27,36 @@ export async function appendAudit(
   client: string,
   now = Date.now()
 ) {
-  const entries = await readAudit(kv, now);
-  if (
-    entries.some(
-      (item) =>
-        item.client === client &&
-        item.target === target &&
-        now - item.time < windowMs
-    )
-  )
-    return;
-  // Prevent overlapping same-key writes within an isolate. KV remains the cross-isolate throttle.
-  if (lastWrite && now >= lastWrite && now - lastWrite < 1000) return;
-  lastWrite = now;
-  await kv.put(
-    auditKey,
-    JSON.stringify([{ target, client, time: now }, ...entries].slice(0, 50)),
-    { expirationTtl: auditSeconds }
-  );
+  const atomic = kv as Partial<AtomicNamespace>;
+  if (atomic.appendAudit) return atomic.appendAudit(target, client, now);
+  const previous = pending.get(kv) ?? Promise.resolve();
+  const next = previous
+    .catch(() => {})
+    .then(async () => {
+      const entries = await readAudit(kv, now);
+      if (
+        entries.some(
+          (item) =>
+            item.client === client &&
+            item.target === target &&
+            now - item.time < windowMs
+        )
+      )
+        return;
+      await kv.put(
+        auditKey,
+        JSON.stringify(
+          [{ target, client, time: now }, ...entries].slice(0, 50)
+        ),
+        { expirationTtl: auditSeconds }
+      );
+    });
+  pending.set(kv, next);
+  try {
+    await next;
+  } finally {
+    if (pending.get(kv) === next) pending.delete(kv);
+  }
 }
 
 export function auditSuccess(c: Context<AppBindings>, target: string) {

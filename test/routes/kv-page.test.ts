@@ -96,8 +96,12 @@ function runtime(
     hash = '',
     dark = false,
     authenticated = true,
-    subscriptions = [snapshot] as (typeof snapshot & { localOnly?: boolean })[],
-    paginated = false
+    subscriptions = [snapshot] as (typeof snapshot & {
+      localOnly?: boolean;
+      health?: any;
+    })[],
+    paginated = false,
+    statusData = dashboard
   } = {}
 ) {
   const elements = new Map<string, MockElement>();
@@ -295,7 +299,7 @@ function runtime(
     if (url === '/desk/profiles' || url === '/desk/profiles/primary')
       return Response.json({ id: profile.id });
     if (url === '/desk/sub-status' || url === '/desk/sub-status/refresh')
-      return Response.json(dashboard);
+      return Response.json(statusData);
     if (url === '/desk/custom-rules') return Response.json({ rules: [] });
     if (url === '/desk/custom-ini')
       return Response.json({ enabled: false, ini: '' });
@@ -400,6 +404,46 @@ function runtime(
 }
 
 describe('cookie-only Desk pages', () => {
+  it('updates old monitoring labels from refreshed pool metadata without an extra dashboard or inspection request', async () => {
+    const statusData = structuredClone(dashboard) as any;
+    for (const slot of statusData.profiles[0].slots) {
+      slot.storedName = 'fastmao';
+      slot.status = {
+        state: 'WARNING',
+        fetchState: 'LOCAL_REQUIRED',
+        localOnly: true,
+        nodes: 1,
+        lastAttemptAt: '2026-12-12T03:00:00Z',
+        reasons: ['上游 403，需要本地同步']
+      };
+    }
+    const subscriptions = [
+      { ...snapshot, health: { ...statusData.profiles[0].slots[0].status } }
+    ];
+    const { get, fetch } = runtime(kvPage, { statusData, subscriptions });
+    await settle();
+    expect(get('status-overview').textContent).toContain('仅本地同步');
+    subscriptions[0].health = {
+      state: 'HEALTHY',
+      fetchState: 'SUCCESS',
+      localOnly: false,
+      nodes: 1,
+      lastAttemptAt: '2026-12-12T03:01:00Z',
+      reasons: []
+    };
+    await get('refresh-list').trigger('click');
+    await settle();
+    expect(get('status-overview').textContent).not.toMatch(/仅本地同步|403/);
+    expect(get('desk-alert-banner').hidden).toBe(true);
+    expect(
+      fetch.mock.calls.filter(([url]) => url === '/desk/sub-status')
+    ).toHaveLength(1);
+    expect(
+      fetch.mock.calls.some(([url]) =>
+        url.startsWith('/desk/sub-status/refresh')
+      )
+    ).toBe(false);
+  });
   it('loads the next subscription page on demand without losing existing rows or selection', async () => {
     const { get, fetch } = runtime(kvPage, {
       subscriptions: [snapshot, { ...snapshot, name: 'second' }],

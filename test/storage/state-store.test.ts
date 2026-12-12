@@ -87,6 +87,46 @@ const raw =
   'proxies:\n- name: Test\n  type: ss\n  server: node.example.com\n  port: 443\n  cipher: aes-128-gcm\n  password: test\n';
 
 describe('transactional cloud state', () => {
+  it('does not write manifests, chunks, or derived indexes for an identical record', async () => {
+    const f = fixture();
+      const kv = f.client();
+    await kv.put('sub:pool', 'same body', { metadata: { nodes: 1 } });
+    f.storage.sql = { exec: vi.fn(() => []) };
+    const put = vi.spyOn(f.storage, 'put');
+      const remove = vi.spyOn(f.storage, 'delete');
+    await kv.put('sub:pool', 'same body', { metadata: { nodes: 1 } });
+    expect(put).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(f.storage.sql.exec).not.toHaveBeenCalled();
+  });
+  it('updates derived metadata once and never deletes/reinserts a stable library id while replacing a body', async () => {
+    const f = fixture();
+      const kv = f.client();
+    await kv.put('sub:pool', 'old body', { metadata: { nodes: 1 } });
+    f.storage.sql = { exec: vi.fn(() => []) };
+    const remove = vi.spyOn(f.storage, 'delete');
+    await kv.put('sub:pool', 'new body', { metadata: { nodes: 2 } });
+    expect(f.storage.sql.exec).toHaveBeenCalledTimes(1);
+    expect(f.storage.sql.exec.mock.calls[0][0]).toContain(
+      'INSERT INTO record_index'
+    );
+    expect(remove).not.toHaveBeenCalled();
+    expect(await kv.get('sub:pool')).toBe('new body');
+  });
+  it('removes only surplus chunks when shrinking and leaves indexes untouched when indexed metadata is unchanged', async () => {
+    const f = fixture();
+      const kv = f.client();
+    await kv.put('sub:pool', 'a'.repeat(40_000), { metadata: { nodes: 1 } });
+    f.storage.sql = { exec: vi.fn(() => []) };
+    const remove = vi.spyOn(f.storage, 'delete');
+    await kv.put('sub:pool', 'small', { metadata: { nodes: 1 } });
+    expect(remove).toHaveBeenCalledExactlyOnceWith([
+      'value:sub:pool:1',
+      'value:sub:pool:2'
+    ]);
+    expect(f.storage.sql.exec).not.toHaveBeenCalled();
+    expect(await kv.get('sub:pool')).toBe('small');
+  });
   it('imports legacy records and credentials but excludes obsolete public snapshots', async () => {
     const f = fixture({
       'sub:pool': { value: raw, metadata: { subKey: 'keep-key' } },

@@ -32,7 +32,8 @@ beforeAll(async () => {
       await this.ctx.storage.put({initialized:true,epoch:42,
         'record:sub:kept':{chunks:1,metadata:{nodes:1,subKey:'kept-sub-key'}},'value:sub:kept:0':'retained node body',
         'record:profile:001':{chunks:1,metadata:null},'value:profile:001:0':'{"slots":["AI1","AI2","AI3","backup","regular"],"ageMode":"top","authHeaderName":"X-Wlab"}',
-        'record:sys:profile-key:001':{chunks:1,metadata:null},'value:sys:profile-key:001:0':'kept-profile-key'});
+        'record:sys:profile-key:001':{chunks:1,metadata:null},'value:sys:profile-key:001:0':'kept-profile-key',
+        'record:tvfile:old.m3u':{chunks:1,metadata:{subKey:'kept-file-key',size:8}},'value:tvfile:old.m3u:0':String.fromCharCode(35,69,88,84,77,51,85,10)});
       return new Response('seeded');
     }
   }; export default {fetch(){return new Response('seed')}};`;
@@ -56,8 +57,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await mf?.dispose();
 });
-async function client() {
-  const stub = namespace.get(namespace.idFromName(crypto.randomUUID()));
+async function client(name = crypto.randomUUID()) {
+  const stub = namespace.get(namespace.idFromName(name));
   return async (op: string, args: any = {}, epoch = 1) => {
     const response = await stub.fetch('https://state.internal/', {
       method: 'POST',
@@ -67,6 +68,152 @@ async function client() {
   };
 }
 describe('real workerd SQLite optimization contracts', () => {
+  it('reads one coherent metadata/source/failure snapshot and honors expired canonical fallback without loading node bodies', async () => {
+    const call = await client();
+    await call('put', {
+      key: 'sub:pool',
+      value: 'expired canonical body',
+      metadata: { nodes: 9 },
+      expiration: Date.now() / 1000 - 1
+    });
+    await call('put', {
+      key: 'subscription:pool',
+      value: 'legacy body',
+      metadata: { nodes: 2 }
+    });
+    await call('put', {
+      key: 'sys:sub-source:pool',
+      value: JSON.stringify({
+        mode: 'remote',
+        url: 'https://source.example/sub'
+      })
+    });
+    await call('put', {
+      key: 'sys:sub-attempt:pool',
+      value: JSON.stringify({ state: 'LOCAL_REQUIRED' })
+    });
+    expect((await call('poolState', { name: 'pool' })).value).toMatchObject({
+      exists: true,
+      metadata: { nodes: 2 },
+      attempt: JSON.stringify({ state: 'LOCAL_REQUIRED' })
+    });
+    await call('put', {
+      key: 'sys:sub-source:pool',
+      value: JSON.stringify({ mode: 'manual' })
+    });
+    expect(
+      (await call('poolState', { name: 'pool' })).value.attempt
+    ).toBeNull();
+  });
+  it('rolls back token index changes with a failed restore', async () => {
+    const call = await client();
+    const digest = (key: string) =>
+      require('node:crypto').createHash('sha256').update(key).digest('hex');
+    await call('put', {
+      key: 'tvfile:kept.m3u',
+      value: 'old file',
+      metadata: { subKey: 'kept' }
+    });
+    await call('restore', {
+      entries: [
+        {
+          key: 'tvfile:kept.m3u',
+          value: 'changed file',
+          metadata: { subKey: 'uncommitted' }
+        },
+        { key: 'bad' }
+      ],
+      remove: []
+    }).catch(() => undefined);
+    expect((await call('tvKey', { hash: digest('kept') })).value).toBe(true);
+    expect((await call('tvKey', { hash: digest('uncommitted') })).value).toBe(
+      false
+    );
+    expect((await call('get', { key: 'tvfile:kept.m3u' })).value.value).toBe(
+      'old file'
+    );
+  });
+  it('serializes audit appends from separate callers, preserves legacy events, deduplicates, and bounds retention', async () => {
+    const first = await client('audit-race');
+      const second = await client('audit-race');
+    const now = Date.now();
+    await first('put', {
+      key: 'sys:audit_logs',
+      value: JSON.stringify([
+        { target: 'legacy', client: 'legacy', time: now - 1000 }
+      ])
+    });
+    await Promise.all([
+      first('appendAudit', { target: 'first', client: 'a', now }),
+      second('appendAudit', { target: 'second', client: 'b', now })
+    ]);
+    let logs = JSON.parse(
+      (await first('get', { key: 'sys:audit_logs' })).value.value
+    );
+    expect(logs).toHaveLength(3);
+    expect(new Set(logs.map((entry: any) => entry.target))).toEqual(
+      new Set(['legacy', 'first', 'second'])
+    );
+    await second('appendAudit', {
+      target: 'second',
+      client: 'b',
+      now: now + 10
+    });
+    expect(
+      JSON.parse((await first('get', { key: 'sys:audit_logs' })).value.value)
+    ).toHaveLength(3);
+    for (let i = 0; i < 55; i++)
+      await first('appendAudit', {
+        target: String(i),
+        client: 'new',
+        now: now + i + 20
+      });
+    expect(
+      JSON.parse((await first('get', { key: 'sys:audit_logs' })).value.value)
+    ).toHaveLength(50);
+    await first('appendAudit', {
+      target: 'later',
+      client: 'later',
+      now: now + 8 * 86400_000
+    });
+    logs = JSON.parse(
+      (await first('get', { key: 'sys:audit_logs' })).value.value
+    );
+    expect(logs.map((entry: any) => entry.target)).toEqual(['later']);
+  });
+  it('looks up TV token digests and revokes rotations/deletions immediately, including shared tokens and expiry', async () => {
+    const call = await client();
+    const digest = (key: string) =>
+      require('node:crypto').createHash('sha256').update(key).digest('hex');
+    const has = async (key: string) =>
+      (await call('tvKey', { hash: digest(key) })).value;
+    await call('put', {
+      key: 'tvfile:a.m3u',
+      value: '#EXTM3U\n',
+      metadata: { subKey: 'shared' }
+    });
+    await call('put', {
+      key: 'tvfile:b.m3u',
+      value: '#EXTM3U\n',
+      metadata: { subKey: 'shared' }
+    });
+    expect(await has('shared')).toBe(true);
+    expect(await has('wrong')).toBe(false);
+    await call('credential', { key: 'tvfile:a.m3u', credential: 'rotated' });
+    expect(await has('rotated')).toBe(true);
+    expect(await has('shared')).toBe(true);
+    await call('delete', { key: 'tvfile:b.m3u' });
+    expect(await has('shared')).toBe(false);
+    await call('delete', { key: 'tvfile:a.m3u' });
+    expect(await has('rotated')).toBe(false);
+    await call('put', {
+      key: 'tvfile:expired.m3u',
+      value: 'expired',
+      metadata: { subKey: 'expired' },
+      expiration: Date.now() / 1000 - 10
+    });
+    expect(await has('expired')).toBe(false);
+  });
   it('upgrades an initialized store in place without reimporting legacy KV or changing profile keys, roles, or node bodies', async () => {
     const stub = namespace.get(namespace.idFromName('existing-production'));
     const call = async (op: string, args: any = {}) =>
@@ -98,6 +245,14 @@ describe('real workerd SQLite optimization contracts', () => {
       .createHash('sha256')
       .update('retained node body')
       .digest('hex');
+    const oldFileHash = crypto
+      .createHash('sha256')
+      .update('kept-file-key')
+      .digest('hex');
+    expect(await call('tvKey', { hash: oldFileHash })).toBe(true);
+    expect((await call('get', { key: 'tvfile:old.m3u' })).value).toBe(
+      '#EXTM3U\n'
+    );
     await call('contentVersion', {
       key: 'sub:kept',
       bodyHash,

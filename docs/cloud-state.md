@@ -66,3 +66,17 @@ responses retain wildcard CORS. HSTS is set on every response. Validated AI rule
 use a one-day edge cache and advertise seven-day stale-while-revalidate to downstreams.
 The emitted rules, pool order and roles, MRS policy and Gemini probe settings are unchanged.
 Node 22 is used in CI and Docker. Lint, type checks and tests gate release publication.
+
+Dashboard health is reconciled with the latest stored pool result on every read, with
+one coherent metadata/source/failure snapshot per distinct pool. Existing list metadata
+is reused; complete pool metadata avoids reading node bodies during inspection. The UI
+also applies newer library results immediately without triggering another upstream fetch.
+Provider cache misses bind the generated body to the version from that same body read;
+cache schema v3 excludes any older entry written during a concurrent update.
+
+Identical writes skip manifests, chunks and derived indexes. Body-only replacements keep
+library IDs and unchanged metadata indexes, deleting only obsolete surplus chunks. Audit
+append/deduplication/retention runs inside one DO transaction. Hosted TV proxy credentials
+use a derived SHA-256 token index, bootstrapped once from existing metadata in batches;
+rotation, expiration, deletion and restore remain transactional. Existing file bodies,
+credentials, object identity, restore epoch and production bindings are retained.

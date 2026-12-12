@@ -1,4 +1,5 @@
 import type { AppBindings } from '../bindings';
+import type { AtomicNamespace } from '../storage/state-store';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
@@ -199,6 +200,8 @@ tvRoute.delete('/file/:filename', async (c) => {
 });
 
 async function isHostedFileKey(kv: KVNamespace, key: string): Promise<boolean> {
+  const atomic = kv as Partial<AtomicNamespace>;
+  if (atomic.hasHostedFileKey) return atomic.hasHostedFileKey(key);
   let cursor: string | undefined;
   do {
     const page = await kv.list<TvFileMetadata>({ prefix: filePrefix, cursor });

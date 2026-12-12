@@ -197,27 +197,30 @@ export async function profileProvider(
     if (stored.value === null)
       throw new HTTPException(404, { message: '该槽位暂不可用。' });
     raw = stored.value;
-    fingerprint = await normalizedNodeHash(raw);
+    fingerprint =
+      stored.metadata?.contentHash ?? (await normalizedNodeHash(raw));
     await (kv as Partial<AtomicNamespace>).setContentVersion?.(
       head.key,
       await templateDigest(raw),
       fingerprint
     );
   }
-  const key = await publicCacheKey(
-    new URL(req.url).origin,
-    'sanitized-provider-v2',
-    JSON.stringify([
-      profile.id,
-      slot.id,
-      slot.mode,
-      fingerprint,
-      index,
-      profile.sanitizeNodes !== false,
-      ageKey ?? '',
-      expected
-    ])
-  );
+  const cacheKey = (version: string) =>
+    publicCacheKey(
+      new URL(req.url).origin,
+      'sanitized-provider-v3',
+      JSON.stringify([
+        profile.id,
+        slot.id,
+        slot.mode,
+        version,
+        index,
+        profile.sanitizeNodes !== false,
+        ageKey ?? '',
+        expected
+      ])
+    );
+  const key = await cacheKey(fingerprint);
   const cache = (globalThis as unknown as { caches?: { default?: Cache } })
     .caches?.default;
   const cached = await cache?.match(key).catch(() => undefined);
@@ -225,10 +228,18 @@ export async function profileProvider(
   let existing = inflight.get(key);
   if (!existing) {
     existing = (async () => {
-      raw ??=
-        (await readStoredSubscription(kv, slot.storedName)).value ?? undefined;
+      let actualVersion = fingerprint;
+      if (raw === undefined) {
+        const snapshot = await readStoredSubscription(kv, slot.storedName);
+        raw = snapshot.value ?? undefined;
+        if (raw !== undefined)
+          actualVersion =
+            snapshot.metadata?.contentHash ?? (await normalizedNodeHash(raw));
+      }
       if (raw === undefined)
         throw new HTTPException(404, { message: '该槽位暂不可用。' });
+      const actualKey =
+        actualVersion === fingerprint ? key : await cacheKey(actualVersion);
       let body = sanitizeProviderNodes(
         raw,
         slotLetters(index + 1),
@@ -241,7 +252,7 @@ export async function profileProvider(
         : 'text/yaml; charset=UTF-8';
       await cache
         ?.put(
-          key,
+          actualKey,
           new Response(body, {
             headers: {
               'Content-Type': type,

@@ -16,6 +16,16 @@ interface Entry {
   encoding?: 'base64';
 }
 export interface AtomicNamespace extends KVNamespace {
+  poolState: (
+    name: string
+  ) => Promise<{
+    exists: boolean;
+    metadata: any;
+    source: string | null;
+    attempt: string | null;
+  }>;
+  appendAudit: (target: string, client: string, now: number) => Promise<void>;
+  hasHostedFileKey: (key: string) => Promise<boolean>;
   head: (
     key: string
   ) => Promise<{ metadata: any; contentHash?: string } | null>;
@@ -94,6 +104,12 @@ export class StateStore {
         sql.exec(
           'CREATE TABLE IF NOT EXISTS request_counters (id TEXT PRIMARY KEY, minute_start INTEGER, count INTEGER, total INTEGER, locked_until INTEGER)'
         );
+        sql.exec(
+          'CREATE TABLE IF NOT EXISTS tv_access (key TEXT PRIMARY KEY, token_hash TEXT NOT NULL, expiration REAL)'
+        );
+        sql.exec(
+          'CREATE INDEX IF NOT EXISTS tv_access_token ON tv_access(token_hash)'
+        );
         if (!(await ctx.storage.get('record-index-v1'))) {
           let after: string | undefined;
           do {
@@ -107,6 +123,30 @@ export class StateStore {
             after = page.size === 100 ? [...page.keys()].at(-1) : undefined;
           } while (after);
           await ctx.storage.put('record-index-v1', true);
+        }
+        if (!(await ctx.storage.get('tv-access-v1'))) {
+          let after = 'tvfile:';
+          do {
+            const rows = [
+              ...sql.exec<{
+                key: string;
+                metadata: string;
+                expiration: number | null;
+              }>(
+                'SELECT key, metadata, expiration FROM record_index WHERE key > ? AND key < ? ORDER BY key LIMIT 100',
+                after,
+                'tvfile:\uFFFF'
+              )
+            ];
+            for (const row of rows)
+              await this.indexTvKey(row.key, {
+                chunks: 0,
+                metadata: JSON.parse(row.metadata),
+                ...(row.expiration ? { expiration: row.expiration } : {})
+              });
+            after = rows.length === 100 ? rows.at(-1)!.key : '';
+          } while (after);
+          await ctx.storage.put('tv-access-v1', true);
         }
       }
       if (await ctx.storage.get('initialized')) return;
@@ -192,12 +232,12 @@ export class StateStore {
     });
   }
 
-  private indexRecord(key: string, info?: RecordInfo) {
+  private indexRecord(key: string, info?: RecordInfo, isNew = true) {
     const sql = this.ctx.storage.sql;
     if (!sql) return;
     if (info)
       sql.exec(
-        'INSERT INTO record_index VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET metadata=excluded.metadata, expiration=excluded.expiration',
+        'INSERT INTO record_index VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET metadata=excluded.metadata, expiration=excluded.expiration WHERE record_index.metadata IS NOT excluded.metadata OR record_index.expiration IS NOT excluded.expiration',
         key,
         JSON.stringify(info.metadata ?? null),
         info.expiration ?? null
@@ -205,8 +245,9 @@ export class StateStore {
     else sql.exec('DELETE FROM record_index WHERE key = ?', key);
     const id = /^(?:sub:|subscription:|sys:sub-source:)(.+)$/.exec(key)?.[1];
     if (!id) return;
-    if (info) sql.exec('INSERT OR IGNORE INTO library_ids VALUES (?)', id);
-    else
+    if (info && isNew)
+      sql.exec('INSERT OR IGNORE INTO library_ids VALUES (?)', id);
+    else if (!info)
       sql.exec(
         'DELETE FROM library_ids WHERE id = ? AND NOT EXISTS (SELECT 1 FROM record_index WHERE key IN (?, ?, ?))',
         id,
@@ -214,6 +255,30 @@ export class StateStore {
         `subscription:${id}`,
         `sys:sub-source:${id}`
       );
+  }
+
+  private async indexTvKey(
+    key: string,
+    info?: RecordInfo,
+    previous?: RecordInfo
+  ) {
+    if (!this.ctx.storage.sql || !key.startsWith('tvfile:')) return;
+    if (
+      previous?.metadata?.subKey === info?.metadata?.subKey &&
+      previous?.expiration === info?.expiration
+    )
+      return;
+    if (!info?.metadata?.subKey) {
+      this.ctx.storage.sql.exec('DELETE FROM tv_access WHERE key = ?', key);
+      return;
+    }
+    const tokenHash = await templateDigest(info.metadata.subKey);
+    this.ctx.storage.sql.exec(
+      'INSERT INTO tv_access VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET token_hash=excluded.token_hash, expiration=excluded.expiration WHERE tv_access.token_hash IS NOT excluded.token_hash OR tv_access.expiration IS NOT excluded.expiration',
+      key,
+      tokenHash,
+      info.expiration ?? null
+    );
   }
 
   private async read(
@@ -251,6 +316,7 @@ export class StateStore {
     for (let i = 0; i < keys.length; i += 64)
       await tx.delete(keys.slice(i, i + 64));
     this.indexRecord(key);
+    await this.indexTvKey(key, undefined, info);
   }
 
   private async write(
@@ -267,7 +333,13 @@ export class StateStore {
       ...(entry.expiration ? { expiration: entry.expiration } : {}),
       ...(entry.encoding ? { encoding: entry.encoding } : {})
     };
-    this.indexRecord(entry.key, info);
+    if (previous && JSON.stringify(previous) === JSON.stringify(info)) return;
+    const sameIndex =
+      previous &&
+      JSON.stringify(previous.metadata) === JSON.stringify(info.metadata) &&
+      previous.expiration === info.expiration;
+    if (!sameIndex) this.indexRecord(entry.key, info, !previous);
+    await this.indexTvKey(entry.key, info, previous);
     if (
       previous?.contentHash === contentHash &&
       previous.chunks === chunks &&
@@ -278,8 +350,14 @@ export class StateStore {
         await tx.put(infoKey(entry.key), info);
       return;
     }
-    await this.remove(tx, entry.key);
-    this.indexRecord(entry.key, info);
+    if (previous && previous.chunks > chunks) {
+      const obsolete = Array.from(
+        { length: previous.chunks - chunks },
+        (_, i) => chunkKey(entry.key, chunks + i)
+      );
+      for (let i = 0; i < obsolete.length; i += 64)
+        await tx.delete(obsolete.slice(i, i + 64));
+    }
     for (let start = 0; start < chunks; start += 64) {
       const batch: Record<string, string> = {};
       for (let i = start; i < Math.min(chunks, start + 64); i++)
@@ -305,6 +383,70 @@ export class StateStore {
             message: '数据版本已更新，请重试本次操作。'
           });
         if (op === 'get') return this.read(tx, args.key);
+        if (op === 'poolState') {
+          let info = await tx.get<RecordInfo>(infoKey(`sub:${args.name}`));
+          if (
+            !info ||
+            (info.expiration && info.expiration <= Date.now() / 1000)
+          )
+            info = await tx.get<RecordInfo>(
+              infoKey(`subscription:${args.name}`)
+            );
+          if (info?.expiration && info.expiration <= Date.now() / 1000)
+            info = undefined;
+          const source = (await this.read(tx, `sys:sub-source:${args.name}`))
+            .value;
+          const remote = source && JSON.parse(source).mode === 'remote';
+          return {
+            exists: !!info,
+            metadata: info?.metadata ?? null,
+            source,
+            attempt: remote
+              ? (await this.read(tx, `sys:sub-attempt:${args.name}`)).value
+              : null
+          };
+        }
+        if (op === 'tvKey')
+          return (
+            [
+              ...this.ctx.storage.sql.exec(
+                'SELECT key FROM tv_access WHERE token_hash = ? AND (expiration IS NULL OR expiration > ?) LIMIT 1',
+                args.hash,
+                Date.now() / 1000
+              )
+            ].length > 0
+          );
+        if (op === 'appendAudit') {
+          const seconds = 7 * 86400;
+          const now = args.now;
+          const current = await this.read(tx, 'sys:audit_logs');
+          const entries = (
+            current.value ? JSON.parse(current.value) : []
+          ).filter(
+            (entry: any) =>
+              entry.time >= now - seconds * 1000 && entry.time <= now
+          );
+          if (
+            !entries.some(
+              (entry: any) =>
+                entry.target === args.target &&
+                entry.client === args.client &&
+                now - entry.time < 1800_000
+            )
+          ) {
+            await this.write(tx, {
+              key: 'sys:audit_logs',
+              value: JSON.stringify(
+                [
+                  { target: args.target, client: args.client, time: now },
+                  ...entries
+                ].slice(0, 50)
+              ),
+              expiration: Math.floor(now / 1000) + seconds
+            });
+          }
+          return null;
+        }
         if (op === 'head') {
           const info = await tx.get<RecordInfo>(infoKey(args.key));
           return !info ||
@@ -350,13 +492,18 @@ export class StateStore {
                 )
               : undefined);
           if (info && actualHash === args.bodyHash) {
+            if (
+              info.contentHash === actualHash &&
+              info.metadata?.contentHash === args.contentHash
+            )
+              return null;
             const next = {
               ...info,
               contentHash: actualHash,
               metadata: { ...info.metadata, contentHash: args.contentHash }
             };
             await tx.put(infoKey(args.key), next);
-            this.indexRecord(args.key, next);
+            this.indexRecord(args.key, next, false);
           }
           return null;
         }
@@ -484,14 +631,17 @@ export class StateStore {
           const info = await tx.get<RecordInfo>(infoKey(args.key));
           if (!info)
             throw new HTTPException(404, { message: '节点池不存在。' });
+          if (info.metadata?.subKey === args.credential) return null;
           await tx.put(infoKey(args.key), {
             ...info,
             metadata: { ...info.metadata, subKey: args.credential }
           });
-          this.indexRecord(args.key, {
+          const next = {
             ...info,
             metadata: { ...info.metadata, subKey: args.credential }
-          });
+          };
+          this.indexRecord(args.key, next, false);
+          await this.indexTvKey(args.key, next, info);
           return null;
         }
         if (op === 'delete') {
@@ -646,6 +796,15 @@ export function durableNamespace(
     },
     head(key: string) {
       return call('head', { key });
+    },
+    poolState(name: string) {
+      return call('poolState', { name });
+    },
+    async appendAudit(target: string, client: string, now: number) {
+      await call('appendAudit', { target, client, now });
+    },
+    async hasHostedFileKey(key: string) {
+      return call('tvKey', { hash: await templateDigest(key) });
     },
     libraryPage(limit: number, cursor?: string) {
       return call('libraryPage', { limit, cursor });

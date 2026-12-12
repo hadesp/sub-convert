@@ -31,7 +31,7 @@ export type LibrarySource =
       intervalSeconds: number;
       localOnly?: boolean;
     };
-interface FetchAttempt {
+export interface FetchAttempt {
   checkedAt: string;
   source: string;
   state: 'FAILED' | 'LOCAL_REQUIRED';
@@ -105,14 +105,57 @@ export async function librarySource(
 export async function readFetchAttempt(
   kv: KVNamespace,
   name: string,
-  source: LibrarySource
+  source: LibrarySource,
+  knownMetadata?: SubscriptionMetadata | null
 ) {
   if (source.mode !== 'remote') return null;
   const value = await kv.get<FetchAttempt>(attemptPrefix + name, 'json');
-  const metadata = (await subscriptionHead(kv, name)).metadata;
-  return value?.source === (await templateDigest(source.url))
-    ? latestFailure(metadata, value)
-    : null;
+  if (!value || value.source !== (await templateDigest(source.url)))
+    return null;
+  const metadata =
+    knownMetadata === undefined
+      ? (await subscriptionHead(kv, name)).metadata
+      : knownMetadata;
+  return latestFailure(metadata, value);
+}
+
+export async function readLibraryState(kv: KVNamespace, name: string) {
+  const atomic = kv as Partial<AtomicNamespace>;
+  let exists: boolean;
+  let metadata: SubscriptionMetadata | null;
+  let source: LibrarySource;
+  let attempt: FetchAttempt | null;
+  if (atomic.poolState) {
+    const state = await atomic.poolState(name);
+    exists = state.exists;
+    metadata = state.metadata;
+    source = state.source ? JSON.parse(state.source) : { mode: 'manual' };
+    attempt = state.attempt ? JSON.parse(state.attempt) : null;
+  } else {
+    const [head, sourceValue] = await Promise.all([
+      subscriptionHead(kv, name),
+      librarySource(kv, name)
+    ]);
+    exists = head.exists;
+    metadata = head.metadata ?? null;
+    source = sourceValue;
+    attempt =
+      source.mode === 'remote'
+        ? await kv.get<FetchAttempt>(attemptPrefix + name, 'json')
+        : null;
+  }
+  if (
+    source.mode !== 'remote' ||
+    !attempt ||
+    attempt.source !== (await templateDigest(source.url))
+  )
+    attempt = null;
+  return {
+    exists,
+    metadata,
+    source,
+    attempt: latestFailure(metadata, attempt)
+  };
 }
 
 export function latestFailure(

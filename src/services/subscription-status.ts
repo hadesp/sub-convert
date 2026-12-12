@@ -2,7 +2,8 @@ import type { AppEnv } from '../bindings';
 import type { AtomicNamespace } from '../storage/state-store';
 import type { SubscriptionMetadata } from './hosted-subscriptions';
 import type { AlertConfig } from './subscription-alerts';
-import type { StatusMap } from './subscription-library';
+import type { readFetchAttempt,
+  StatusMap } from './subscription-library';
 import type { ProfileSlot } from './subscription-profiles';
 import { HTTPException } from 'hono/http-exception';
 import { templateDigest } from '../core/confuse/public-cache';
@@ -23,9 +24,7 @@ import {
   latestFailure,
   libraryMetrics,
   libraryPrefix,
-  librarySource,
-  PoolRefreshError,
-  readFetchAttempt,
+  readLibraryState,
   readStatusMap,
   refreshLibraryItem
 } from './subscription-library';
@@ -174,9 +173,10 @@ async function probePool(
   refresh: boolean,
   automatic = false
 ) {
-  const source = await librarySource(kv, name);
-  let attempt = await readFetchAttempt(kv, name, source);
-  let metadata: SubscriptionMetadata | null;
+  let initial = await readLibraryState(kv, name);
+  const source = initial.source;
+  let attempt = initial.attempt;
+  let metadata = initial.metadata;
   let requested = false;
   const coolingDown =
     automatic &&
@@ -188,9 +188,7 @@ async function probePool(
     !source.localOnly &&
     !coolingDown
   ) {
-    const previous = automatic
-      ? (await readStoredSubscription(kv, name)).metadata
-      : null;
+    const previous = automatic ? metadata : null;
     const last = Math.max(
       Date.parse(previous?.fetchedAt ?? previous?.updatedAt ?? '') || 0,
       Date.parse(attempt?.checkedAt ?? '') || 0
@@ -204,30 +202,34 @@ async function probePool(
         metadata = await refreshLibraryItem(kv, name, source);
         return {
           probe: healthForPool(metadata, attempt, config, now, false, true),
-          requested
+          requested,
+          metadata,
+          attempt,
+          source
         };
-      } catch (error) {
-        attempt =
-          error instanceof PoolRefreshError
-            ? error.attempt
-            : await readFetchAttempt(kv, name, source);
+      } catch {
+        initial = await readLibraryState(kv, name);
+        metadata = initial.metadata;
+        attempt = initial.attempt;
       }
     }
   }
-  const snapshot = await readStoredSubscription(kv, name);
-  metadata = snapshot.metadata;
-  if (snapshot.value && metadata?.nodes === undefined) {
-    const nodes = providerNodes(snapshot.value);
-    const names = nodes.map((node) => String(node.name));
-    metadata = {
-      ...metadata,
-      nodes: usableProviderNodeCount(nodes),
-      bytes: metadata?.bytes ?? 0,
-      updatedAt: metadata?.updatedAt ?? '',
-      contentType: metadata?.contentType ?? '',
-      userinfo: metadata?.userinfo ?? userinfoFromNodeNames(names),
-      remaining: metadata?.remaining ?? remainingFromNodeNames(names)
-    };
+  if (initial.exists && metadata?.nodes === undefined) {
+    const snapshot = await readStoredSubscription(kv, name);
+    metadata = snapshot.metadata;
+    if (snapshot.value) {
+      const nodes = providerNodes(snapshot.value);
+      const names = nodes.map((node) => String(node.name));
+      metadata = {
+        ...metadata,
+        nodes: usableProviderNodeCount(nodes),
+        bytes: metadata?.bytes ?? 0,
+        updatedAt: metadata?.updatedAt ?? '',
+        contentType: metadata?.contentType ?? '',
+        userinfo: metadata?.userinfo ?? userinfoFromNodeNames(names),
+        remaining: metadata?.remaining ?? remainingFromNodeNames(names)
+      };
+    }
   }
   return {
     probe: healthForPool(
@@ -238,7 +240,10 @@ async function probePool(
       source.mode === 'remote' && source.localOnly === true,
       source.mode === 'remote'
     ),
-    requested
+    requested,
+    metadata,
+    attempt,
+    source
   };
 }
 
@@ -290,11 +295,25 @@ export async function readStatusDashboard(
   live?: ReadonlyMap<string, StoredStatus>,
   latestRun?: { manual: Run }
 ) {
-  const [profiles, map, inspection] = await Promise.all([
+  const [profiles, map, inspection, thresholds] = await Promise.all([
     listProfiles(kv),
     readStatusMap(kv),
-    readInspection(kv)
+    readInspection(kv),
+    readAlertConfig(kv)
   ]);
+  const now = Date.now();
+  const pools = new Map<
+    string,
+    Promise<Awaited<ReturnType<typeof probePool>>>
+  >();
+  const pool = (name: string) => {
+    let value = pools.get(name);
+    if (!value) {
+      value = probePool(kv, name, thresholds, now, false);
+      pools.set(name, value);
+    }
+    return value;
+  };
   const entries = await Promise.all(
     profiles
       .filter((profile) => profile.enabled)
@@ -308,11 +327,44 @@ export async function readStatusDashboard(
                   (await kv.get<StoredStatus>(key, 'json')) ??
                   legacy.find((item) => item.id === slot.id))
               : undefined;
-            const current =
+            let current =
               status &&
               status.fingerprint === (await templateDigest(slotSource(slot)))
                 ? status
                 : undefined;
+            if (slot.enabled && slot.mode === 'once') {
+              const result = await pool(slot.storedName);
+              const evaluatedAt = Math.max(
+                now,
+                Date.parse(current?.checkedAt ?? '') || 0
+              );
+              const probe =
+                evaluatedAt === now
+                  ? result.probe
+                  : healthForPool(
+                      result.metadata,
+                      result.attempt,
+                      thresholds,
+                      evaluatedAt,
+                      result.source.mode === 'remote' &&
+                      result.source.localOnly === true,
+                      result.source.mode === 'remote'
+                    );
+              const checkedAt =
+                [current?.checkedAt, probe.lastAttemptAt]
+                  .filter((value): value is string => !!value)
+                  .sort()
+                  .at(-1) ?? new Date(now).toISOString();
+              current = {
+                ...probe,
+                id: slot.id,
+                fingerprint: await templateDigest(slotSource(slot)),
+                checkedAt,
+                ...(current?.state === probe.state && current.alert
+                  ? { alert: current.alert }
+                  : {})
+              };
+            }
             return {
               id: slot.id,
               name: slot.name,

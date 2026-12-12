@@ -165,6 +165,19 @@ export const deskProfileScript = String.raw`
   function trackedStatuses() {
     return dashboard.profiles.flatMap(profile => profile.slots.filter(slot => slot.enabled).map(slot => ({ profile, slot })));
   }
+  function applySnapshotHealth() {
+    const pools = new Map((desk.snapshots || []).filter(item => item.health).map(item => [item.name, item.health]));
+    for (const { slot } of trackedStatuses()) {
+      const latest = pools.get(slot.storedName);
+      if (!latest) continue;
+      const time = Date.parse(latest.lastAttemptAt || latest.fetchedAt || '') || 0;
+      const previous = Date.parse(slot.status?.lastAttemptAt || slot.status?.fetchedAt || '') || 0;
+      if (time < previous) continue;
+      slot.status = { ...slot.status, ...latest, id: slot.id, checkedAt: latest.lastAttemptAt || slot.status?.checkedAt };
+    }
+    dashboard.alerts = trackedStatuses().flatMap(({ profile, slot }) => slot.status && slot.status.state !== 'HEALTHY'
+      ? [{ profileId: profile.id, slotId: slot.id, profile: profile.name, slot: slot.name, state: slot.status.state, reasons: slot.status.reasons || [] }] : []);
+  }
   function progressPercent(status) {
     if (status?.remainingPercent != null) return Math.round(status.remainingPercent);
     return status?.totalBytes > 0 && status.remainingBytes != null
@@ -277,6 +290,7 @@ export const deskProfileScript = String.raw`
       const latest = await api(refresh ? '/desk/sub-status/refresh' + query : '/desk/sub-status', refresh ? 'POST' : 'GET');
       if (version !== dashboardVersion) return;
       dashboard = latest;
+      applySnapshotHealth();
       renderDashboard();
       renderSlotStatuses();
     } finally {
@@ -749,7 +763,7 @@ export const deskProfileScript = String.raw`
     ruleInput.value = ''; scheduleRules(); ruleInput.focus();
   });
 
-  globalThis.addEventListener('desk-snapshots-loaded', renderSlots);
+  globalThis.addEventListener('desk-snapshots-loaded', () => { applySnapshotHealth(); renderDashboard(); renderSlots(); });
   globalThis.addEventListener('desk-restore-complete', () => {
     loadProfiles(active?.saved ? active.id : undefined).catch(error => report('profile-message', error.message, 'error'));
     loadDashboard().catch(error => report('monitor-status', error.message, 'error'));

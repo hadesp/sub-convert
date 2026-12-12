@@ -206,7 +206,7 @@ kvRoute.get('/desk/list', async (c) => {
       .sort(([a], [b]) => a.localeCompare(b))
       .map(async ([name, metadata]) => {
         const source = await librarySource(kv, name);
-        const attempt = await readFetchAttempt(kv, name, source);
+        const attempt = await readFetchAttempt(kv, name, source, metadata);
         const health = healthForPool(
           metadata,
           attempt,
@@ -257,7 +257,12 @@ kvRoute.get('/desk/sub/:name', async (c) => {
   ]);
   if (snapshot.value === null && source.mode === 'manual')
     throw new HTTPException(404, { message: '该条目不存在。' });
-  const attempt = await readFetchAttempt(kv, name, source);
+  const attempt = await readFetchAttempt(
+    kv,
+    name,
+    source,
+    snapshot.metadata ?? null
+  );
   return c.json({
     name,
     ...source,
